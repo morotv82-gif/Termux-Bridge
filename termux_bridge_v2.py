@@ -101,7 +101,12 @@ mercury-repack relative-source-directory relative-new-archive.dat (local config 
 backup relative-file
 No arbitrary shell, Python snippets, package installs, network commands, deletes, or overwrite-in-place."""
     if op == "bridge-info" and not rest:
-        return "Termux Bridge v2.3 | bounded read-only LBT inspection enabled"
+        import sys
+        script = pathlib.Path(__file__).resolve()
+        digest = hashlib.sha256(script.read_bytes()).hexdigest()
+        return (f"Termux Bridge v2.4\\nscript: {script.name}\\n"
+                f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
+                "features: lbt-inspect,lbt-search,mercury-extract-path")
     if op == "pwd" and not rest:
         return "project root (local absolute path hidden)"
     if op == "ls" and len(rest) <= 1:
