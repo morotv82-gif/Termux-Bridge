@@ -688,17 +688,16 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             stderr=subprocess.STDOUT, timeout=45, shell=False)
         output = (result.stdout or b"").decode("utf-8", errors="replace")
         lines = output.splitlines()
-        headers = [(n+1, line) for n,line in enumerate(lines)
-                   if "function <Scripts/FX/Effects.lua:" in line]
-        named = [(n+1,line) for n,line in enumerate(lines)
-                 if "OnSwitchAction" in line or "CallbackCaller" in line]
+        marker = "function <Scripts/FX/Effects.lua:1026,1043>"
+        hits = [n for n,line in enumerate(lines) if marker in line]
+        excerpts = []
+        for n in hits[:2]:
+            lo, hi = max(0,n-2), min(len(lines),n+115)
+            excerpts.append("\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
         return (f"exit_code: {result.returncode}\\nsource_size: {len(raw)}\\n"
                 f"source_sha256: {expected_sha}\\nluac: {luac}\\n"
-                f"listing_lines: {len(lines)}\\n"
-                f"--- Effects function headers ---\\n"
-                + "\\n".join(f"{n}: {line}" for n,line in headers)
-                + "\\n--- Named callback references ---\\n"
-                + "\\n".join(f"{n}: {line}" for n,line in named[:80])
+                f"listing_lines: {len(lines)}\\nOnSwitchAction_matches: {len(hits)}\\n"
+                + ("\\n\\n".join(excerpts) if excerpts else "Exact OnSwitchAction function marker not found.")
                 + "\\nRead-only: no game files or extracted chunks modified.")
 
     if op == "luadec-effects-probe" and not rest:
