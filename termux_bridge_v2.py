@@ -202,7 +202,7 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
         if scan.returncode != 0:
             raise RuntimeError("MercuryKit scan failed: " + (scan.stdout or "")[-1500:])
         import re
-        pattern = re.compile(r"path='([^']+)' offset=(\\d+) compressed_size=(\\d+) uncompressed_size=(\\d+)")
+        pattern = re.compile(r"path='([^']+)' offset=(\d+) compressed_size=(\d+) uncompressed_size=(\d+)")
         entries = []
         for line in (scan.stdout or "").splitlines():
             m = pattern.search(line)
@@ -237,7 +237,7 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
                 with dest.open("xb") as handle:
                     handle.write(data)
                 results.append(f"{rel(root,dest)} | {len(data)} bytes | sha256={hashlib.sha256(data).hexdigest()}")
-        return "Extracted entries: " + str(len(results)) + "\\n" + "\\n".join(results)
+        return "Extracted entries: " + str(len(results)) + "\n" + "\n".join(results)
     if op in ("mercury-unpack", "mercury-repack"):
         if not cfg.get("archive_writes", False):
             raise PermissionError("Archive writes are disabled locally. Set archive_writes=true in the phone config only when ready.")
