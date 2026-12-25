@@ -284,11 +284,11 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
         if scan.returncode != 0:
             raise RuntimeError("MercuryKit scan failed: " + (scan.stdout or "")[-1500:])
         import re
-        pattern = re.compile(r"path='([^']+)' offset=(\\d+) compressed_size=(\\d+) uncompressed_size=(\\d+)")
+        pattern = re.compile(r"path='([^']+)' offset=(\d+) compressed_size=(\d+) uncompressed_size=(\d+)")
         matches = []
         for line in (scan.stdout or "").splitlines():
             m = pattern.search(line)
-            if m and m.group(1).replace("\\\\", "/").casefold() == wanted:
+            if m and m.group(1).replace("\\", "/").casefold() == wanted:
                 if "compression='zlib'" not in line:
                     raise ValueError("Matched entry is not confirmed zlib-compressed")
                 matches.append((m.group(1), *(int(m.group(i)) for i in (2,3,4))))
@@ -313,7 +313,7 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
         dest.parent.mkdir(parents=True, exist_ok=True)
         with dest.open("xb") as handle:
             handle.write(data)
-        return (f"Extracted exact path: {entry_path}\\n{rel(root,dest)} | {len(data)} bytes | "
+        return (f"Extracted exact path: {entry_path}\n{rel(root,dest)} | {len(data)} bytes | "
                 f"sha256={hashlib.sha256(data).hexdigest()}")
 
     if op in ("mercury-unpack", "mercury-repack"):
