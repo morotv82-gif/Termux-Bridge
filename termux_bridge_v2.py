@@ -113,6 +113,7 @@ luadec-patch-size-t  (patches only the cloned LuaDec 5.1 undumper; creates a sou
 luadec-home-refresh  (backs up the existing private LuaDec ELF, then installs the rebuilt ELF)
 luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then runs only -h; refuses overwrite; 15-second limit)
 luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
+luadec-effects-inspect  (read-only status, hashes, signatures and bounded preview of existing private Effects files)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
     if op == "bridge-info" and not rest:
         import sys
@@ -120,7 +121,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.5\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -355,6 +356,38 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         return (f"installed: {dest}\nbackup: {backup}\nsize: {size}\n"
                 f"sha256: {source_hash}\noriginal_private_backup_sha256: "
                 f"{hashlib.sha256(backup.read_bytes()).hexdigest()}")
+
+    if op == "luadec-effects-inspect" and not rest:
+        # Read-only inspection of fixed private paths; never writes, deletes, or follows symlinks.
+        home = pathlib.Path.home().resolve(strict=True)
+        private_root = home / ".bridge-tools"
+        private_dir = private_root / "luadec"
+        if private_root.is_symlink() or private_dir.is_symlink():
+            raise ValueError("Refusing symlinked private tool directory")
+        if not private_dir.is_dir():
+            raise ValueError("Private LuaDec directory is missing")
+        reports = []
+        for name in ("Effects.luac", "Effects_decompiled.lua"):
+            path = private_dir / name
+            if path.is_symlink():
+                reports.append(f"{name}: SYMLINK REFUSED")
+                continue
+            if not path.exists():
+                reports.append(f"{name}: MISSING")
+                continue
+            if not path.is_file():
+                reports.append(f"{name}: EXISTS BUT NOT A REGULAR FILE")
+                continue
+            size = path.stat().st_size
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with path.open("rb") as handle:
+                prefix = handle.read(16)
+            reports.append(f"{name}: size={size} sha256={digest} first16_hex={prefix.hex()}")
+            if name.endswith(".lua"):
+                raw = path.read_bytes()[:1600]
+                decoded = raw.decode("utf-8", errors="replace")
+                reports.append("--- output preview (first 1600 bytes) ---\\n" + decoded)
+        return "\\n".join(reports)
 
     if op == "luadec-effects" and not rest:
         # Decompile only the previously extracted, hash-pinned Effects.luac.
