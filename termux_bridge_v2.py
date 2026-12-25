@@ -114,9 +114,9 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         import sys
         script = pathlib.Path(__file__).resolve()
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        return (f"Termux Bridge v2.4\\nscript: {script.name}\\n"
+        return (f"Termux Bridge v2.5\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,mercury-extract-path")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
