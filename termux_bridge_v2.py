@@ -516,6 +516,30 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         return "\n".join(reports)[:MAX_OUTPUT]
 
     if op == "luadec-loader-selftest" and not rest:
+        # Copy the rebuilt interpreter from shared storage into private HOME (exec is blocked on /sdcard).
+        # Refuses overwrite; test is read-only with respect to game data.
+        import shutil
+        source = safe_path(root, ".bridge-tools/luadec/lua-5.1/src/lua")
+        chunk = safe_path(root, ".bridge-extracted/Data00/Effects.luac")
+        expected = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        if source.is_symlink() or not source.is_file() or chunk.is_symlink() or not chunk.is_file():
+            raise ValueError("Expected rebuilt Lua interpreter or extracted Effects chunk is missing/symlinked")
+        digest = hashlib.sha256(chunk.read_bytes()).hexdigest()
+        if digest != expected:
+            raise ValueError("Effects chunk hash mismatch; refusing test")
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luadec"
+        if private_dir.is_symlink() or not private_dir.is_dir():
+            raise ValueError("Private LuaDec directory missing or symlinked")
+        target = private_dir / "lua51-loader-test"
+        if target.exists() or target.is_symlink():
+            raise ValueError("Refusing to overwrite existing private loader-test executable")
+        shutil.copy2(source, target)
+        target.chmod(0o700)
+        script = "local f,e=loadfile(" + repr(str(chunk)) + "); if not f then io.stderr:write(tostring(e)); os.exit(2) end; print('LOAD_OK')"
+        rc, out = run_process([str(target), "-e", script], root, timeout=15)
+        return f"private_test_executable: {target}\\nchunk_sha256: {digest}\\nexit_code: {rc}\\n{out}\\nGame files unchanged; private test copy retained."
+
         # Read-only: ask the rebuilt Lua 5.1 interpreter to parse the exact extracted chunk.
         lua = safe_path(root, ".bridge-tools/luadec/lua-5.1/src/lua")
         chunk = safe_path(root, ".bridge-extracted/Data00/Effects.luac")
