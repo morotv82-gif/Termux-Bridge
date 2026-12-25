@@ -515,6 +515,20 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         reports.append("Read-only: no files created, modified, or deleted.")
         return "\n".join(reports)[:MAX_OUTPUT]
 
+    if op == "luadec-loader-selftest" and not rest:
+        # Read-only: ask the rebuilt Lua 5.1 interpreter to parse the exact extracted chunk.
+        lua = safe_path(root, ".bridge-tools/luadec/lua-5.1/src/lua")
+        chunk = safe_path(root, ".bridge-extracted/Data00/Effects.luac")
+        expected = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        if lua.is_symlink() or not lua.is_file() or chunk.is_symlink() or not chunk.is_file():
+            raise ValueError("Expected rebuilt Lua interpreter or extracted Effects chunk is missing/symlinked")
+        digest = hashlib.sha256(chunk.read_bytes()).hexdigest()
+        if digest != expected:
+            raise ValueError("Effects chunk hash mismatch; refusing test")
+        script = "local f,e=loadfile('.bridge-extracted/Data00/Effects.luac'); if not f then io.stderr:write(tostring(e)); os.exit(2) end; print('LOAD_OK')"
+        rc, out = run_process([str(lua), "-e", script], root, timeout=15)
+        return f"lua_interpreter: {rel(root,lua)}\\nchunk_sha256: {digest}\\nexit_code: {rc}\\n{out}\\nRead-only: no game files changed."
+
     if op == "luadec-loader-audit" and not rest:
         # Read-only audit of the exact loader source, compiled objects and executable copies.
         # No files are created, modified, or removed.
