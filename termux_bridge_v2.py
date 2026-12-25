@@ -688,22 +688,23 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             stderr=subprocess.STDOUT, timeout=45, shell=False)
         output = (result.stdout or b"").decode("utf-8", errors="replace")
         lines = output.splitlines()
-        markers = [
-            ("CallbackCaller", "function <Scripts/FX/Effects.lua:933,942>"),
-            ("FXBeginEffectSceneLinked_candidate", "function <Scripts/FX/Effects.lua:999,1023>"),
-            ("OnSwitchAction", "function <Scripts/FX/Effects.lua:1026,1043>"),
-        ]
+        marker = "function <Scripts/FX/Effects.lua:1026,1043>"
+        hits = [n for n,line in enumerate(lines) if marker in line]
         excerpts = []
-        for label, marker in markers:
-            hits = [n for n,line in enumerate(lines) if marker in line]
-            for n in hits[:1]:
-                lo, hi = max(0,n-2), min(len(lines),n+115)
-                excerpts.append(f"--- {label}: {marker}; matches={len(hits)} ---\\n" +
-                                "\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
+        for n in hits[:1]:
+            lo, hi = max(0,n-2), min(len(lines),n+45)
+            excerpts.append("--- OnSwitchAction exact body ---\\n" +
+                            "\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
+        name_hits = [n for n,line in enumerate(lines) if "FXBeginEffectSceneLinked" in line]
+        for n in name_hits[:8]:
+            lo, hi = max(0,n-3), min(len(lines),n+5)
+            excerpts.append("--- FXBeginEffectSceneLinked reference ---\\n" +
+                            "\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
         return (f"exit_code: {result.returncode}\\nsource_size: {len(raw)}\\n"
                 f"source_sha256: {expected_sha}\\nluac: {luac}\\n"
-                f"listing_lines: {len(lines)}\\n"
-                + ("\\n\\n".join(excerpts) if excerpts else "No target function markers found.")
+                f"listing_lines: {len(lines)}\\nOnSwitchAction_matches: {len(hits)}\\n"
+                f"FXBeginEffectSceneLinked_refs: {len(name_hits)}\\n"
+                + ("\\n\\n".join(excerpts) if excerpts else "No target markers found.")
                 + "\\nRead-only: no game files or extracted chunks modified.")
 
     if op == "luadec-effects-probe" and not rest:
