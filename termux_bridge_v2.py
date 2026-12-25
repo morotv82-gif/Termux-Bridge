@@ -518,7 +518,6 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
     if op == "luadec-loader-selftest" and not rest:
         # Copy the rebuilt interpreter from shared storage into private HOME (exec is blocked on /sdcard).
         # Refuses overwrite; test is read-only with respect to game data.
-        import shutil
         source = safe_path(root, ".bridge-tools/luadec/lua-5.1/src/lua")
         chunk = safe_path(root, ".bridge-extracted/Data00/Effects.luac")
         expected = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
