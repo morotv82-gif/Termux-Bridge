@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Termux Bridge v2 — bounded remote task runner.
+Termux Bridge v2.6 — bounded remote task runner with verified self-update.
 This is NOT an unrestricted shell. It accepts a small command grammar and
 runs only explicitly supported tools with argument lists (never shell=True).
 """
+import base64
 import hashlib
 import json
 import os
@@ -115,14 +116,68 @@ luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then ru
 luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
 luadec-effects-inspect  (read-only status, hashes, signatures and bounded preview of existing private Effects files)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
+bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
+    if op == "bridge-self-update" and not rest:
+        # Fixed-source self-update only: no caller-supplied URL, path, branch or code.
+        # Fetch the default-branch bridge file through GitHub's Contents API.
+        endpoint = API + "/repos/" + REPO + "/contents/termux_bridge_v2.py"
+        remote = request(endpoint, token)
+        if remote.get("type") != "file" or remote.get("path") != "termux_bridge_v2.py":
+            raise RuntimeError("GitHub did not return the expected bridge source file")
+        encoded = "".join((remote.get("content") or "").split())
+        if not encoded or int(remote.get("size") or 0) > 1024 * 1024:
+            raise ValueError("Remote bridge source is empty or exceeds the 1 MiB limit")
+        source_bytes = base64.b64decode(encoded, validate=True)
+        if len(source_bytes) != int(remote.get("size") or -1):
+            raise RuntimeError("Downloaded byte count does not match GitHub metadata")
+        git_blob_sha = hashlib.sha1(
+            b"blob " + str(len(source_bytes)).encode("ascii") + b"\\0" + source_bytes
+        ).hexdigest()
+        if git_blob_sha != remote.get("sha"):
+            raise RuntimeError("GitHub blob SHA verification failed")
+        source_text = source_bytes.decode("utf-8")
+        if "def execute(command, root, cfg):" not in source_text or 'if op == "bridge-self-update"' not in source_text:
+            raise ValueError("Remote file does not look like a supported Termux Bridge release")
+        script_path = pathlib.Path(__file__).resolve(strict=True)
+        compile(source_text, str(script_path), "exec")
+        backup_dir = script_path.parent / ".termux-bridge-backups"
+        if backup_dir.is_symlink():
+            raise ValueError("Refusing symlinked bridge backup directory")
+        backup_dir.mkdir(mode=0o700, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = backup_dir / (script_path.name + ".pre-update." + stamp + ".bak")
+        if backup.exists() or backup.is_symlink():
+            raise FileExistsError("Timestamped bridge backup already exists; refusing overwrite")
+        shutil.copy2(script_path, backup)
+        temp_path = script_path.with_name(script_path.name + ".update.tmp")
+        if temp_path.exists() or temp_path.is_symlink():
+            raise FileExistsError("Bridge update temporary file already exists; refusing overwrite")
+        try:
+            with temp_path.open("xb") as handle:
+                handle.write(source_bytes)
+            os.chmod(temp_path, script_path.stat().st_mode & 0o777)
+            os.replace(temp_path, script_path)
+            installed_sha = hashlib.sha256(script_path.read_bytes()).hexdigest()
+            expected_sha = hashlib.sha256(source_bytes).hexdigest()
+            if installed_sha != expected_sha:
+                raise RuntimeError("Installed bridge hash differs; backup retained at " + str(backup))
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+        return (f"updated: {script_path}\\n"
+                f"backup: {backup}\\n"
+                f"git_blob_sha: {git_blob_sha}\\n"
+                f"sha256: {installed_sha}\\n"
+                "syntax_check: passed\\nrestart_required: yes (stop and start the bridge to load the new code)")
+
     if op == "bridge-info" and not rest:
         import sys
         script = pathlib.Path(__file__).resolve()
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        return (f"Termux Bridge v2.5\\nscript: {script.name}\\n"
+        return (f"Termux Bridge v2.6\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-loader-audit")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-loader-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
