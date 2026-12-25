@@ -101,7 +101,7 @@ mercury-extract-name relative-archive.dat exact-basename.lbt
 mercury-extract-path relative-archive.dat exact/internal/path.lbt
 lbt-inspect relative-file.lbt
 lbt-search relative-file.lbt term [term ...]
-lbt-context relative-file.lbt offset [length]  (read-only hex context; max 512 bytes)
+lbt-context relative-file.lbt|relative-file.luac offset [length]  (read-only hex context; max 512 bytes)
 lbt-extract-range source.lbt offset length new-output.luac  (bounded extraction; refuses overwrite; max 5 MiB)
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
@@ -336,10 +336,10 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                 "\n".join(strings[:180]))
     if op == "lbt-context" and len(rest) in (2, 3):
         p = safe_path(root, rest[0])
-        if not p.is_file() or p.suffix.lower() != ".lbt":
-            raise ValueError("lbt-context requires an existing .lbt file")
+        if not p.is_file() or p.suffix.lower() not in (".lbt", ".luac"):
+            raise ValueError("lbt-context requires an existing .lbt or .luac file")
         if p.stat().st_size > 5 * 1024 * 1024:
-            raise ValueError("LBT exceeds 5 MiB context limit")
+            raise ValueError("File exceeds 5 MiB context limit")
         try:
             offset = int(rest[1], 0)
             length = int(rest[2], 0) if len(rest) == 3 else 256
