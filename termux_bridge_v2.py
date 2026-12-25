@@ -776,11 +776,14 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
     if op == "luac-callback-guard-embed-direct" and not rest:
         # Direct, no-backup patch of the already-unpacked working archive payload.
         patched_path = root / ".bridge-extracted" / "Data00" / "Effects.CallbackGuard.luac"
-        target = root / ".bridge-work" / "Data00-original-unpacked" / "compiledlua.lbt"
+        target = root / ".bridge-work" / "Data00-original-unpacked" / "levels" / "1_9_oblivion_lake" / "scripts" / "compiledlua.lbt"
         if patched_path.is_symlink() or not patched_path.is_file():
             raise ValueError("Verified patched Effects chunk is missing")
         if target.is_symlink() or not target.is_file() or target.stat().st_size != 4218085:
             raise ValueError("Expected unpacked compiledlua.lbt is missing or has unexpected size")
+        expected_target_sha = "6eb53439e72aeb70982cacd13e4132bc30bb50f92c6dfc3ac919d20ba826bff6"
+        if hashlib.sha256(target.read_bytes()).hexdigest() != expected_target_sha:
+            raise ValueError("Target compiledlua.lbt full SHA-256 mismatch; no changes made")
         patched = patched_path.read_bytes()
         patched_sha = hashlib.sha256(patched).hexdigest()
         expected_patched_sha = "2dc1b11da4de32cece84cc0041954348068d4786f2de9cd5353c88fcff1192be"
@@ -821,7 +824,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         patched_sha = hashlib.sha256(patched).hexdigest()
         if patched_sha == "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c":
             raise ValueError("Patched Effects chunk is unexpectedly identical to original")
-        target = root / ".bridge-work" / "Data00-original-unpacked" / "compiledlua.lbt"
+        target = root / ".bridge-work" / "Data00-original-unpacked" / "levels" / "1_9_oblivion_lake" / "scripts" / "compiledlua.lbt"
         if target.is_symlink() or not target.is_file() or target.stat().st_size != 4218085:
             raise ValueError("Expected unpacked compiledlua.lbt is missing or has unexpected size")
         offset = 0x1b5c48
