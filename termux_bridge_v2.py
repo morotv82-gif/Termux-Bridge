@@ -178,7 +178,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         import sys
         script = pathlib.Path(__file__).resolve()
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        return (f"Termux Bridge v2.6\\nscript: {script.name}\\n"
+        return (f"Termux Bridge v2.7\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
                 "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
