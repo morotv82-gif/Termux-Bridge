@@ -417,6 +417,49 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                 f"--- output preview (first {MAX_OUTPUT} characters) ---\\n{preview}\\n"
                 f"--- Split contexts ---\\n{hit_text}")
 
+    if op == "luadec-clean-rebuild" and not rest:
+        tool_root = safe_path(root, ".bridge-tools/luadec")
+        luadec_dir = safe_path(root, ".bridge-tools/luadec/luadec")
+        lua_src = safe_path(root, ".bridge-tools/luadec/lua-5.1/src")
+        source = safe_path(root, ".bridge-tools/luadec/lua-5.1/src/lundump.c")
+        exe = safe_path(root, ".bridge-tools/luadec/luadec/luadec")
+        if not tool_root.is_dir() or not luadec_dir.is_dir() or not lua_src.is_dir():
+            raise ValueError("Expected LuaDec and Lua 5.1 build directories are missing")
+        if any(p.is_symlink() for p in (tool_root,luadec_dir,lua_src,source)):
+            raise ValueError("Symlinked build paths are not allowed")
+        patched = source.read_text(encoding="utf-8")
+        if patched.count("size_t_size") != 3 or "unsigned int size32;" not in patched:
+            raise ValueError("Lua 5.1 runtime loader patch is not present; refusing build")
+        backup_dir = root / BACKUP_DIR
+        backup_dir.mkdir(exist_ok=True)
+        exe_backup = backup_dir / "luadec.pre-runtime-loader-rebuild"
+        if exe.exists():
+            if exe_backup.exists():
+                raise FileExistsError("LuaDec executable backup already exists; refusing overwrite")
+            shutil.copy2(exe,exe_backup)
+        make = shutil.which("make")
+        if not make:
+            raise RuntimeError("make executable not found")
+        steps = [
+            ("clean_luadec", [make,"clean"], luadec_dir),
+            ("clean_lua51", [make,"clean"], lua_src),
+            ("build_lua51", [make,"linux"], lua_src),
+            ("build_luadec", [make,"luadec","LUAVER=5.1"], luadec_dir),
+        ]
+        reports=[]
+        for label,argv,cwd in steps:
+            rc,out=run_process(argv,cwd,timeout=BUILD_TIMEOUT)
+            reports.append(f"--- {label} exit_code={rc} ---\\n{out}")
+            if rc != 0:
+                return "\\n".join(reports) + "\\nBuild stopped after failure; no game files were touched."
+        if not exe.is_file():
+            return "\\n".join(reports) + "\\nERROR: expected LuaDec executable was not produced."
+        digest=hashlib.sha256(exe.read_bytes()).hexdigest()
+        old_digest=hashlib.sha256(exe_backup.read_bytes()).hexdigest() if exe_backup.exists() else "no prior executable"
+        return ("\\n".join(reports)+f"\\nnew_executable: {rel(root,exe)}"
+                +f"\\nnew_sha256: {digest}\\nprevious_sha256: {old_digest}"
+                +f"\\nexecutable_changed: {digest != old_digest}")
+
     if op == "make" and len(rest) >= 1:
         build_dir = safe_path(root, rest[0])
         build_root = (root / BUILD_ROOT / "luadec").resolve()
