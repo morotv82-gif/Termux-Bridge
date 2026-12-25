@@ -706,6 +706,12 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             lo, hi = max(0,n-2), min(len(lines),n+48)
             excerpts.append("--- FXBeginEffectSceneLinked exact body ---\\n" +
                             "\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
+        callback_marker = "function <Scripts/FX/Effects.lua:933,942>"
+        callback_hits = [n for n,line in enumerate(lines) if callback_marker in line]
+        for n in callback_hits[:1]:
+            lo, hi = max(0,n-2), min(len(lines),n+45)
+            excerpts.append("--- CallbackCaller exact body ---\\n" +
+                            "\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
         return (f"exit_code: {result.returncode}\\nsource_size: {len(raw)}\\n"
                 f"source_sha256: {expected_sha}\\nluac: {luac}\\n"
                 f"listing_lines: {len(lines)}\\nOnSwitchAction_matches: {len(hits)}\\n"
