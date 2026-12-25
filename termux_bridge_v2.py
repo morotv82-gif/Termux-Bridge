@@ -839,6 +839,62 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                 +f"\\nbackup_status: {backup_status}"
                 +f"\\nexecutable_changed: {digest != old_digest}")
 
+    if op == "luadec-force-relink-install" and not rest:
+        tool_dir = safe_path(root, ".bridge-tools/luadec/luadec")
+        lua_src = safe_path(root, ".bridge-tools/luadec/lua-5.1/src")
+        project_exe = safe_path(root, ".bridge-tools/luadec/luadec/luadec")
+        lua_archive = safe_path(root, ".bridge-tools/luadec/lua-5.1/src/liblua.a")
+        lua_loader = safe_path(root, ".bridge-tools/luadec/lua-5.1/src/lundump.c")
+        if any(p.is_symlink() for p in (tool_dir,lua_src,project_exe,lua_archive,lua_loader)):
+            raise ValueError("Symlinked LuaDec build path refused")
+        if not tool_dir.is_dir() or not lua_src.is_dir() or not project_exe.is_file() or not lua_archive.is_file():
+            raise ValueError("Expected rebuilt LuaDec inputs or executable are missing")
+        patched = lua_loader.read_text(encoding="utf-8")
+        if patched.count("size_t_size") != 3 or "unsigned int size32;" not in patched:
+            raise ValueError("Patched Lua 5.1 loader not verified; refusing relink")
+        if not project_exe.read_bytes().startswith(b"\\x7fELF"):
+            raise ValueError("Existing LuaDec project executable is not ELF")
+        backup_dir = root / BACKUP_DIR
+        backup_dir.mkdir(exist_ok=True)
+        project_backup = backup_dir / "luadec.pre-force-relink"
+        if project_backup.exists() or project_backup.is_symlink():
+            raise FileExistsError("Project executable backup already exists; refusing overwrite")
+        shutil.copy2(project_exe, project_backup)
+        old_hash = hashlib.sha256(project_exe.read_bytes()).hexdigest()
+        make = shutil.which("make")
+        if not make:
+            raise RuntimeError("make executable not found")
+        rc, out = run_process([make, "-B", "luadec", "LUAVER=5.1"], tool_dir, timeout=BUILD_TIMEOUT)
+        if rc != 0:
+            return f"force_relink_exit_code: {rc}\\nproject_backup: {rel(root,project_backup)}\\n{out}"
+        if not project_exe.is_file() or not project_exe.read_bytes().startswith(b"\\x7fELF"):
+            raise RuntimeError("Forced relink did not produce a valid ELF executable")
+        new_hash = hashlib.sha256(project_exe.read_bytes()).hexdigest()
+        if new_hash == old_hash:
+            return f"ERROR: executable hash unchanged after forced relink\\nsha256: {new_hash}\\n{out}"
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luadec"
+        if private_dir.is_symlink() or not private_dir.is_dir():
+            raise ValueError("Private LuaDec directory missing or symlinked")
+        private_exe = private_dir / "luadec"
+        if private_exe.is_symlink() or not private_exe.is_file():
+            raise ValueError("Private LuaDec executable missing or symlinked")
+        private_backup = private_dir / "luadec.pre-runtime-loader-fix"
+        if private_backup.exists() or private_backup.is_symlink():
+            raise FileExistsError("Private runtime-loader backup already exists; refusing overwrite")
+        temp = private_dir / "luadec.new-runtime-loader-fix"
+        if temp.exists() or temp.is_symlink():
+            raise FileExistsError("Private temporary executable already exists; refusing overwrite")
+        shutil.copy2(private_exe, private_backup)
+        shutil.copyfile(project_exe, temp)
+        os.chmod(temp, 0o700)
+        if hashlib.sha256(temp.read_bytes()).hexdigest() != new_hash:
+            raise RuntimeError("Private executable staged-copy verification failed")
+        os.replace(temp, private_exe)
+        return (f"forced_relink_exit_code: 0\\nold_project_sha256: {old_hash}\\n"
+                f"new_project_sha256: {new_hash}\\nproject_backup: {rel(root,project_backup)}\\n"
+                f"private_backup: {private_backup}\\nprivate_installed_sha256: "
+                f"{hashlib.sha256(private_exe.read_bytes()).hexdigest()}\\n{out}")
     if op == "make" and len(rest) >= 1:
         build_dir = safe_path(root, rest[0])
         build_root = (root / BUILD_ROOT / "luadec").resolve()
