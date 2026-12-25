@@ -184,7 +184,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.7\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luac-effects-list,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -651,6 +651,35 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                 f"source_sha256: {expected_sha}\noutput_bytes: {len(result.stdout or b'')}\n"
                 f"output_lines: {len(lines)}\n--- relevant decompiler output ---\n"
                 f"{detail[:MAX_OUTPUT]}\nRead-only: no files created, modified, or deleted.")
+
+    if op == "luac-effects-list" and not rest:
+        # Read-only Lua 5.1 bytecode listing for the hash-pinned Effects chunk.
+        source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
+        expected_size = 56901
+        expected_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("Verified Effects.luac source is missing or symlinked")
+        raw = source.read_bytes()
+        if len(raw) != expected_size or hashlib.sha256(raw).hexdigest() != expected_sha:
+            raise ValueError("Effects.luac failed pinned size/SHA-256 verification")
+        luac = root / ".bridge-tools" / "luadec" / "lua-5.1" / "src" / "luac"
+        if luac.is_symlink() or not luac.is_file() or not os.access(luac, os.X_OK):
+            raise ValueError("Lua 5.1 luac executable is missing, symlinked, or not executable")
+        result = subprocess.run([str(luac), "-l", "-l", str(source.resolve(strict=True))],
+            cwd=str(luac.parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=45, shell=False)
+        output = (result.stdout or b"").decode("utf-8", errors="replace")
+        lines = output.splitlines()
+        hits = [i for i,line in enumerate(lines) if "CallbackCaller" in line]
+        excerpts = []
+        for i in hits[:8]:
+            lo, hi = max(0, i-3), min(len(lines), i+100)
+            excerpts.append("\\n".join(f"{j+1}: {lines[j]}" for j in range(lo,hi)))
+        return (f"exit_code: {result.returncode}\\nsource_size: {len(raw)}\\n"
+                f"source_sha256: {expected_sha}\\nluac: {luac}\\n"
+                f"listing_lines: {len(lines)}\\nCallbackCaller_matches: {len(hits)}\\n"
+                + ("\\n\\n".join(excerpts) if excerpts else output[:12000])
+                + "\\nRead-only: no game files or extracted chunks modified.")
 
     if op == "luadec-effects-probe" and not rest:
         # Non-destructive runtime probe: read the verified extracted bytecode directly.
