@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import time
+import zlib
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone
@@ -184,6 +185,59 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
         matched = [line for line in lines if any(term in line.casefold() for term in terms)]
         summary = [f"scan_exit_code: {rc}", f"captured_lines: {len(lines)}", f"matching_lines: {len(matched)}"]
         return "\n".join(summary + matched[:250])
+    if op == "mercury-extract-name" and len(rest) == 2:
+        p = safe_path(root, rest[0])
+        wanted = rest[1].casefold()
+        if not p.is_file() or p.suffix.lower() != ".dat":
+            raise ValueError("mercury-extract-name requires an existing .dat archive")
+        if "/" in wanted or "\\" in wanted or not wanted.endswith(".lbt"):
+            raise ValueError("Provide a .lbt basename only")
+        exe = shutil.which("mercurykit")
+        if not exe:
+            raise RuntimeError("mercurykit executable not found in Termux PATH")
+        scan = subprocess.run([exe, "scan", str(p), "--verbose"], cwd=str(root),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace",
+                              timeout=PROCESS_TIMEOUT, shell=False)
+        if scan.returncode != 0:
+            raise RuntimeError("MercuryKit scan failed: " + (scan.stdout or "")[-1500:])
+        import re
+        pattern = re.compile(r"path='([^']+)' offset=(\\d+) compressed_size=(\\d+) uncompressed_size=(\\d+)")
+        entries = []
+        for line in (scan.stdout or "").splitlines():
+            m = pattern.search(line)
+            if m and pathlib.PurePosixPath(m.group(1)).name.casefold() == wanted:
+                if "compression='zlib'" not in line:
+                    raise ValueError("Matched entry is not confirmed zlib-compressed")
+                entries.append((m.group(1), *(int(m.group(i)) for i in (2,3,4))))
+        if not entries:
+            return "No matching .lbt entries found"
+        if len(entries) > 20 or sum(e[3] for e in entries) > 5 * 1024 * 1024:
+            raise ValueError("Extraction safety limit exceeded")
+        outroot = root / ".bridge-extracted" / p.stem
+        outroot.mkdir(parents=True, exist_ok=True)
+        results = []
+        with p.open("rb") as archive:
+            for entry_path, offset, packed_size, unpacked_size in entries:
+                if offset < 0 or packed_size <= 0 or unpacked_size <= 0 or unpacked_size > 5 * 1024 * 1024:
+                    raise ValueError("Invalid entry size or offset")
+                if offset + packed_size > p.stat().st_size:
+                    raise ValueError("Entry extends beyond archive size")
+                archive.seek(offset)
+                packed = archive.read(packed_size)
+                if len(packed) != packed_size:
+                    raise ValueError("Short read while extracting entry")
+                data = zlib.decompress(packed)
+                if len(data) != unpacked_size:
+                    raise ValueError("Decompressed size does not match archive metadata")
+                dest = safe_path(root, ".bridge-extracted/" + p.stem + "/" + entry_path, must_exist=False)
+                if dest.exists():
+                    raise FileExistsError("Refusing to overwrite extracted file: " + rel(root,dest))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open("xb") as handle:
+                    handle.write(data)
+                results.append(f"{rel(root,dest)} | {len(data)} bytes | sha256={hashlib.sha256(data).hexdigest()}")
+        return "Extracted entries: " + str(len(results)) + "\\n" + "\\n".join(results)
     if op in ("mercury-unpack", "mercury-repack"):
         if not cfg.get("archive_writes", False):
             raise PermissionError("Archive writes are disabled locally. Set archive_writes=true in the phone config only when ready.")
