@@ -590,14 +590,16 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         output = (result.stdout or b"").decode("utf-8", errors="replace")
         lines = output.splitlines()
         terms = ("ColosusEvent", "StartLinkHand", "LinkHandOff", "AbortLinkHand",
-                 "SetOnLine", "GetLineHelperManager", "ForearmAttackRight",
-                 "ForearmAttackLeft", "Hook.LinearGrip", "R2")
+                 "Effects.CallbackCaller", "CallbackCaller", "SetOnLine",
+                 "GetLineHelperManager", "ForearmAttackRight", "ForearmAttackLeft",
+                 "Hook.LinearGrip", "R2")
         excerpts = []
         used = set()
         for term in terms:
             matches = [i for i, line in enumerate(lines) if term in line]
             for i in matches[:3]:
-                lo, hi = max(0, i-4), min(len(lines), i+10)
+                before, after = (5, 42) if term == "StartLinkHand" else (5, 12)
+                lo, hi = max(0, i-before), min(len(lines), i+after)
                 key = (lo, hi)
                 if key not in used:
                     used.add(key)
