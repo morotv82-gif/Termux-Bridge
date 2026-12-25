@@ -111,6 +111,7 @@ pkg-install package [package ...]  (allowlisted Termux packages only)
 git-clone owner/repo relative-destination  (allowlisted public repositories only)
 make relative-build-directory [linux|LUAVER=5.1]  (only inside .bridge-tools/luadec)
 luadec-patch-size-t  (patches only the cloned LuaDec 5.1 undumper; creates a source backup; no game files changed)
+luadec-remove-source-backup  (removes only the exact stale LuaDec source backup after explicit user approval)
 luadec-home-refresh  (backs up the existing private LuaDec ELF, then installs the rebuilt ELF)
 luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then runs only -h; refuses overwrite; 15-second limit)
 luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
@@ -179,7 +180,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.6\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -246,6 +247,22 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             raise RuntimeError("LuaDec -h exceeded the 15-second test limit")
         return (f"exit_code: {rc}\\nsource: {rel(root,source)}\\n"
                 f"private_executable: {dest}\\nsize: {copied_size}\\n{out}")
+
+    if op == "luadec-remove-source-backup" and not rest:
+        # Remove only the exact stale LuaDec source backup explicitly requested.
+        backup = root / ".bridge-backups" / "luadec-lundump-5.1.c.pre-size-t.bak"
+        if backup.is_symlink():
+            raise ValueError("Refusing to remove a symlink at the exact backup path")
+        if not backup.is_file():
+            raise FileNotFoundError("Exact LuaDec source backup is not present")
+        digest = hashlib.sha256(backup.read_bytes()).hexdigest()
+        size = backup.stat().st_size
+        backup.unlink()
+        if backup.exists():
+            raise RuntimeError("Backup still exists after unlink")
+        return (f"removed: .bridge-backups/luadec-lundump-5.1.c.pre-size-t.bak\\n"
+                f"previous_size: {size}\\nprevious_sha256: {digest}\\n"
+                "verified_absent: yes")
 
     if op == "luadec-patch-size-t" and not rest:
         # Patch only the pinned LuaDec 5.1 undumper in the private clone.
