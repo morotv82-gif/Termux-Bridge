@@ -92,12 +92,13 @@ file relative-path
 sha256sum relative-file
 mercury-version
 mercury-scan relative-archive.dat
+mercury-extract-name relative-archive.dat exact-basename.lbt
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
 No arbitrary shell, Python snippets, package installs, network commands, deletes, or overwrite-in-place."""
     if op == "bridge-info" and not rest:
-        return "Termux Bridge v2.1 | mercury-scan-match enabled"
+        return "Termux Bridge v2.2 | bounded LBT extraction enabled"
     if op == "pwd" and not rest:
         return "project root (local absolute path hidden)"
     if op == "ls" and len(rest) <= 1:
