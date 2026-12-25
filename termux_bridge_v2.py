@@ -165,6 +165,19 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
             raise RuntimeError("mercurykit executable not found in Termux PATH")
         rc, out = run_process([exe, "scan", str(p), "--verbose"], root, timeout=PROCESS_TIMEOUT)
         return f"exit_code: {rc}\n{out}"
+    if op == "mercury-scan-match" and len(rest) >= 2:
+        p = safe_path(root, rest[0])
+        if not p.is_file() or p.suffix.lower() != ".dat":
+            raise ValueError("mercury-scan-match requires an existing .dat archive")
+        terms = [x.casefold() for x in rest[1:]]
+        exe = shutil.which("mercurykit")
+        if not exe:
+            raise RuntimeError("mercurykit executable not found in Termux PATH")
+        rc, out = run_process([exe, "scan", str(p), "--verbose"], root, timeout=PROCESS_TIMEOUT)
+        lines = out.splitlines()
+        matched = [line for line in lines if any(term in line.casefold() for term in terms)]
+        summary = [f"scan_exit_code: {rc}", f"captured_lines: {len(lines)}", f"matching_lines: {len(matched)}"]
+        return "\\n".join(summary + matched[:250])
     if op in ("mercury-unpack", "mercury-repack"):
         if not cfg.get("archive_writes", False):
             raise PermissionError("Archive writes are disabled locally. Set archive_writes=true in the phone config only when ready.")
