@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""
+Termux Bridge v2 — bounded remote task runner.
+This is NOT an unrestricted shell. It accepts a small command grammar and
+runs only explicitly supported tools with argument lists (never shell=True).
+"""
+import hashlib
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import subprocess
+import time
+import urllib.request
+import urllib.error
+from datetime import datetime, timezone
+
+REPO = "morotv82-gif/Termux-Bridge"
+OWNER = "morotv82-gif"
+API = "https://api.github.com"
+CONFIG = pathlib.Path.home() / ".termux-bridge-github.json"
+STATE = pathlib.Path.home() / ".termux-bridge-v2-state.json"
+MAX_OUTPUT = 9000
+POLL_SECONDS = 12
+PROCESS_TIMEOUT = 180
+BACKUP_DIR = ".bridge-backups"
+
+def request(url, token, method="GET", payload=None):
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Termux-Bridge-v2"
+    }
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    data = json.dumps(payload).encode() if payload is not None else None
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=30) as response:
+        raw = response.read()
+        return json.loads(raw.decode("utf-8")) if raw else {}
+
+def get_root(cfg):
+    root = pathlib.Path(os.path.expanduser(cfg["root"])).resolve(strict=True)
+    if not root.is_dir():
+        raise RuntimeError("Configured project root is not a directory")
+    return root
+
+def safe_path(root, raw, must_exist=True):
+    if not raw or "\x00" in raw:
+        raise ValueError("Invalid path")
+    p = pathlib.Path(raw)
+    if p.is_absolute():
+        raise ValueError("Use a path relative to the configured project root")
+    target = (root / p).resolve(strict=must_exist)
+    if target != root and root not in target.parents:
+        raise ValueError("Path escapes the configured project root")
+    return target
+
+def rel(root, path):
+    return path.relative_to(root).as_posix() or "."
+
+def run_process(argv, cwd, timeout=PROCESS_TIMEOUT):
+    # No shell, no user-controlled executable, and no inherited stdin.
+    result = subprocess.run(
+        argv, cwd=str(cwd), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace", timeout=timeout, shell=False
+    )
+    output = result.stdout or ""
+    return result.returncode, output[-MAX_OUTPUT:]
+
+def execute(command, root, cfg):
+    try:
+        args = shlex.split(command)
+    except ValueError as exc:
+        raise ValueError("Malformed command: " + str(exc))
+    if not args:
+        raise ValueError("Empty command")
+    op, rest = args[0], args[1:]
+
+    if op == "help" and not rest:
+        return """Supported commands:
+help
+pwd
+ls [relative-path]
+stat relative-path
+file relative-path
+sha256sum relative-file
+mercury-version
+mercury-scan relative-archive.dat
+mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
+mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
+backup relative-file
+No arbitrary shell, Python snippets, package installs, network commands, deletes, or overwrite-in-place."""
+    if op == "pwd" and not rest:
+        return "project root (local absolute path hidden)"
+    if op == "ls" and len(rest) <= 1:
+        target = safe_path(root, rest[0] if rest else ".")
+        if target.is_file():
+            items = [target]
+        else:
+            items = sorted(target.iterdir(), key=lambda p: p.name.casefold())
+        lines = []
+        for p in items[:300]:
+            st = p.lstat()
+            kind = "d" if p.is_dir() else ("l" if p.is_symlink() else "-")
+            lines.append(f"{kind} {st.st_size:>12} {p.name}")
+        return "\n".join(lines) or "(empty)"
+    if op == "stat" and len(rest) == 1:
+        p = safe_path(root, rest[0])
+        st = p.stat()
+        return (f"path: {rel(root,p)}\nsize: {st.st_size}\n"
+                f"type: {'directory' if p.is_dir() else 'file'}\n"
+                f"modified_utc: {datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()}")
+    if op == "file" and len(rest) == 1:
+        p = safe_path(root, rest[0])
+        if p.is_dir():
+            return f"{rel(root,p)}: directory"
+        with p.open("rb") as f:
+            head = f.read(32)
+        if head.startswith(b"BFPK"):
+            kind = "BFPK archive"
+        elif head.startswith(b"MZ"):
+            kind = "Windows executable"
+        elif head.startswith(b"\x7fELF"):
+            kind = "ELF executable"
+        elif b"\x00" in head:
+            kind = "binary data"
+        else:
+            kind = "text or unknown data"
+        return f"{rel(root,p)}: {kind}"
+    if op == "sha256sum" and len(rest) == 1:
+        p = safe_path(root, rest[0])
+        if not p.is_file():
+            raise ValueError("sha256sum requires a file")
+        h = hashlib.sha256()
+        with p.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return f"{h.hexdigest()}  {rel(root,p)}"
+    if op == "backup" and len(rest) == 1:
+        p = safe_path(root, rest[0])
+        if not p.is_file():
+            raise ValueError("backup requires a file")
+        backup_root = root / BACKUP_DIR
+        backup_root.mkdir(exist_ok=True)
+        dest = backup_root / (p.name + "." + str(int(time.time())) + ".bak")
+        shutil.copy2(p, dest)
+        return f"Backup created: {rel(root,dest)}\nbytes: {dest.stat().st_size}"
+    if op == "mercury-version" and not rest:
+        exe = shutil.which("mercurykit")
+        if not exe:
+            raise RuntimeError("mercurykit executable not found in Termux PATH")
+        rc, out = run_process([exe, "--version"], root, timeout=30)
+        return f"exit_code: {rc}\n{out}"
+    if op == "mercury-scan" and len(rest) == 1:
+        p = safe_path(root, rest[0])
+        if not p.is_file() or p.suffix.lower() != ".dat":
+            raise ValueError("mercury-scan requires an existing .dat archive")
+        exe = shutil.which("mercurykit")
+        if not exe:
+            raise RuntimeError("mercurykit executable not found in Termux PATH")
+        rc, out = run_process([exe, "scan", str(p), "--verbose"], root, timeout=PROCESS_TIMEOUT)
+        return f"exit_code: {rc}\n{out}"
+    if op in ("mercury-unpack", "mercury-repack"):
+        if not cfg.get("archive_writes", False):
+            raise PermissionError("Archive writes are disabled locally. Set archive_writes=true in the phone config only when ready.")
+        exe = shutil.which("mercurykit")
+        if not exe:
+            raise RuntimeError("mercurykit executable not found in Termux PATH")
+        if op == "mercury-unpack" and len(rest) == 2:
+            src = safe_path(root, rest[0])
+            dest = safe_path(root, rest[1], must_exist=False)
+            if not src.is_file() or src.suffix.lower() != ".dat":
+                raise ValueError("Source must be an existing .dat archive")
+            if dest.exists():
+                raise FileExistsError("Destination already exists; refusing to overwrite")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            rc, out = run_process([exe, "unpack", str(src), "--dest", str(dest)], root, timeout=PROCESS_TIMEOUT)
+            return f"exit_code: {rc}\noutput: {rel(root,dest)}\n{out}"
+        if op == "mercury-repack" and len(rest) == 2:
+            src = safe_path(root, rest[0])
+            dest = safe_path(root, rest[1], must_exist=False)
+            if not src.is_dir():
+                raise ValueError("Repack source must be an existing directory")
+            if dest.exists():
+                raise FileExistsError("Output already exists; refusing to overwrite")
+            if dest.suffix.lower() != ".dat":
+                raise ValueError("Output filename must end in .dat")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            rc, out = run_process([exe, "repack", str(src), "--output", str(dest),
+                                   "--option", "layout=lords_of_shadow_ultimate",
+                                   "--option", "archive_version=0x3",
+                                   "--option", "compression_level=6"], root, timeout=PROCESS_TIMEOUT)
+            return f"exit_code: {rc}\noutput: {rel(root,dest)}\n{out}"
+    raise ValueError("Unsupported command or invalid arguments. Run: help")
+
+def main():
+    if not CONFIG.exists():
+        raise SystemExit("Existing config not found: ~/.termux-bridge-github.json")
+    cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+    token = (cfg.get("token") or "").strip()
+    if not token:
+        raise SystemExit("GitHub token missing from local config")
+    root = get_root(cfg)
+    os.chmod(CONFIG, 0o600)
+    state = json.loads(STATE.read_text()) if STATE.exists() else {"processed": []}
+    processed = set(state.get("processed", []))
+    print("Termux Bridge v2 ready. Restricted command runner; Ctrl+C to stop.", flush=True)
+    marker = "```command\n"
+    while True:
+        try:
+            issues = request(API + "/repos/" + REPO + "/issues?state=open&per_page=100", token)
+            for issue in issues:
+                if "pull_request" in issue:
+                    continue
+                if issue.get("user", {}).get("login", "").lower() != OWNER.lower():
+                    continue
+                title = issue.get("title", "")
+                if not title.startswith("[TERMUX] "):
+                    continue
+                number = issue["number"]
+                if number in processed:
+                    continue
+                body = issue.get("body") or ""
+                if marker not in body:
+                    result = "ERROR: Put one supported command in a fenced code block labelled command."
+                else:
+                    command = body.split(marker, 1)[1].split("```", 1)[0].strip()
+                    try:
+                        result = "exit_code: 0\n" + execute(command, root, cfg)
+                    except subprocess.TimeoutExpired:
+                        result = "ERROR: command timed out; no shell was invoked."
+                    except Exception as exc:
+                        result = "ERROR: " + type(exc).__name__ + ": " + str(exc)
+                comment = "### Termux Bridge v2 result\n\n```text\n" + result[:MAX_OUTPUT] + "\n```"
+                request(API + f"/repos/{REPO}/issues/{number}/comments", token, "POST", {"body": comment})
+                request(API + f"/repos/{REPO}/issues/{number}", token, "PATCH", {"state": "closed"})
+                processed.add(number)
+                state["processed"] = sorted(processed)[-1000:]
+                STATE.write_text(json.dumps(state))
+                print(f"Completed issue #{number}", flush=True)
+        except KeyboardInterrupt:
+            print("\nStopped.", flush=True)
+            return
+        except Exception as exc:
+            print("Polling error:", type(exc).__name__, str(exc), flush=True)
+        time.sleep(POLL_SECONDS)
+
+if (name := "__main__") == "__main__":
+    main()
