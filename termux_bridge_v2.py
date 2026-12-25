@@ -107,10 +107,9 @@ lbt-extract-range source.lbt offset length new-output.luac  (bounded extraction;
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
-archive-writes-enable  (
 luac-callback-guard-build  (builds and verifies CallbackCaller nil guard; preserves source)
 luac-callback-guard-embed  (backs up and patches verified Effects chunk in unpacked compiledlua.lbt)
-backs up local Bridge config, then enables archive writes)
+archive-writes-enable  (backs up local Bridge config, then enables archive_writes)
 lbt-patch-fixed-string relative-file offset expected_sha old_text new_text  (hash-pinned same-length patch; creates backup)
 archive-replace Data00.dat new-archive.dat expected_old_sha expected_new_sha  (backs up and atomically replaces original Data00.dat)
 pkg-install package [package ...]  (allowlisted Termux packages only)
@@ -714,10 +713,9 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         if len(raw) != 56901 or hashlib.sha256(raw).hexdigest() != expected_sha:
             raise ValueError("Original Effects.luac size/SHA-256 mismatch")
         signature = bytes.fromhex("c5000000 c640c001 00018000 41810000 dc808001 05010000 06414002 46c1c001")
-        matches = [m.start() for m in re.finditer(re.escape(signature), raw)]
-        if len(matches) != 1:
-            raise ValueError("Expected one exact CallbackCaller bytecode signature; found " + str(len(matches)))
-        code_offset = matches[0]
+        code_offset = raw.find(signature)
+        if code_offset < 0 or raw.find(signature, code_offset + 1) >= 0:
+            raise ValueError("Expected one exact CallbackCaller bytecode signature; found zero or multiple matches")
         if raw[code_offset+32:code_offset+40] != bytes.fromhex("81010100 1c818001"):
             raise ValueError("CallbackCaller instructions 9-10 differ from verified disassembly")
         patched = bytearray(raw)
