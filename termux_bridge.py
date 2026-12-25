@@ -271,7 +271,7 @@ def main():
     marker = chr(96) * 3 + "command\n"
     while True:
         try:
-            issues = request(API + "/repos/" + REPO + "/issues?state=open&per_page=100")
+            issues = request(API + "/repos/" + REPO + "/issues?state=open&per_page=100", token)
             for issue in issues:
                 if "pull_request" in issue:
                     continue
