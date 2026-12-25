@@ -109,6 +109,7 @@ backup relative-file
 pkg-install package [package ...]  (allowlisted Termux packages only)
 git-clone owner/repo relative-destination  (allowlisted public repositories only)
 make relative-build-directory [linux|LUAVER=5.1]  (only inside .bridge-tools/luadec)
+luadec-test  (runs only .bridge-tools/luadec/luadec/luadec -h; 15-second limit)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
     if op == "bridge-info" and not rest:
         import sys
@@ -116,7 +117,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.5\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-test")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -144,6 +145,25 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                                "https://github.com/" + repository + ".git", str(dest)],
                               root, timeout=INSTALL_TIMEOUT)
         return f"exit_code: {rc}\\nrepository: {repository}\\ndestination: {rel(root,dest)}\\n{out}"
+    if op == "luadec-test" and not rest:
+        # Run one fixed, locally built executable with one fixed harmless argument.
+        # No caller-supplied path, flags, input file, or arbitrary executable.
+        candidate = (root / BUILD_ROOT / "luadec" / "luadec" / "luadec").resolve(strict=True)
+        expected_parent = (root / BUILD_ROOT / "luadec" / "luadec").resolve(strict=True)
+        if candidate.parent != expected_parent or not candidate.is_file() or candidate.is_symlink():
+            raise ValueError("LuaDec test target is not the expected regular file")
+        size = candidate.stat().st_size
+        if size < 4 or size > 5 * 1024 * 1024:
+            raise ValueError("LuaDec executable size is outside the 4-byte..5-MiB test limit")
+        with candidate.open("rb") as handle:
+            if handle.read(4) != b"\\x7fELF":
+                raise ValueError("LuaDec test target is not an ELF executable")
+        try:
+            rc, out = run_process([str(candidate), "-h"], candidate.parent, timeout=15)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("LuaDec -h exceeded the 15-second test limit")
+        return f"exit_code: {rc}\\nexecutable: {rel(root,candidate)}\\nsize: {size}\\n{out}"
+
     if op == "make" and len(rest) >= 1:
         build_dir = safe_path(root, rest[0])
         build_root = (root / BUILD_ROOT / "luadec").resolve()
