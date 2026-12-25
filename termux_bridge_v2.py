@@ -109,6 +109,8 @@ backup relative-file
 pkg-install package [package ...]  (allowlisted Termux packages only)
 git-clone owner/repo relative-destination  (allowlisted public repositories only)
 make relative-build-directory [linux|LUAVER=5.1]  (only inside .bridge-tools/luadec)
+luadec-patch-size-t  (patches only the cloned LuaDec 5.1 undumper; creates a source backup; no game files changed)
+luadec-home-refresh  (backs up the existing private LuaDec ELF, then installs the rebuilt ELF)
 luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then runs only -h; refuses overwrite; 15-second limit)
 luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
@@ -118,7 +120,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.5\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-home-test,luadec-effects")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-home-refresh,luadec-home-test,luadec-effects")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -185,6 +187,108 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             raise RuntimeError("LuaDec -h exceeded the 15-second test limit")
         return (f"exit_code: {rc}\\nsource: {rel(root,source)}\\n"
                 f"private_executable: {dest}\\nsize: {copied_size}\\n{out}")
+
+    if op == "luadec-patch-size-t" and not rest:
+        # Patch only the pinned LuaDec 5.1 undumper in the private clone.
+        # Preserve an immutable backup and refuse repeat/partial application.
+        source = safe_path(root, ".bridge-tools/luadec/luadec/lundump-5.1.c")
+        if not source.is_file() or source.is_symlink():
+            raise ValueError("Expected regular LuaDec source file is missing or symlinked")
+        backup_dir = root / BACKUP_DIR
+        backup_dir.mkdir(exist_ok=True)
+        backup = backup_dir / "luadec-lundump-5.1.c.pre-size-t.bak"
+        if backup.exists():
+            raise FileExistsError("LuaDec source backup already exists; refusing another patch")
+        original = source.read_text(encoding="utf-8")
+        if "size_t_size" in original or "LUADEC_ACCEPT_32BIT_SIZET" in original:
+            raise ValueError("LuaDec source already appears patched; refusing duplicate patch")
+        old_state = """ const char* name;
+} LoadState;"""
+        new_state = """ const char* name;
+ int size_t_size;
+} LoadState;"""
+        old_string = """ size_t size;
+ LoadVar(S,size);
+ if (size==0)"""
+        new_string = """ size_t size;
+ if (S->size_t_size == 4)
+ {
+  unsigned int size32;
+  LoadVar(S,size32);
+  size=(size_t)size32;
+ }
+ else
+  LoadVar(S,size);
+ if (size==0)"""
+        old_header = """ char h[LUAC_HEADERSIZE];
+ char s[LUAC_HEADERSIZE];
+ luaU_header(h);
+ LoadBlock(S,s,LUAC_HEADERSIZE);
+ IF (memcmp(h,s,LUAC_HEADERSIZE)!=0, "bad header");"""
+        new_header = """ char h[LUAC_HEADERSIZE];
+ char s[LUAC_HEADERSIZE];
+ luaU_header(h);
+ LoadBlock(S,s,LUAC_HEADERSIZE);
+ IF (memcmp(h,s,8)!=0, "bad header");
+ IF (s[8]!=4 && s[8]!=sizeof(size_t), "bad size_t width");
+ IF (memcmp(h+9,s+9,LUAC_HEADERSIZE-9)!=0, "bad header");
+ S->size_t_size=(unsigned char)s[8];"""
+        for old, new, label in ((old_state,new_state,"LoadState"),
+                                (old_string,new_string,"LoadString"),
+                                (old_header,new_header,"LoadHeader")):
+            count = original.count(old)
+            if count != 1:
+                raise ValueError(f"Expected exactly one {label} patch site; found {count}")
+            original = original.replace(old,new,1)
+        # Verify all expected changes before writing; backup first.
+        if original.count("size_t_size") != 3 or "unsigned int size32;" not in original:
+            raise RuntimeError("Patched source failed internal verification")
+        shutil.copy2(source, backup)
+        temp = source.with_name(source.name + ".size-t.tmp")
+        if temp.exists() or temp.is_symlink():
+            raise FileExistsError("Patch temporary file already exists; refusing overwrite")
+        with temp.open("x", encoding="utf-8", newline="") as handle:
+            handle.write(original)
+        os.replace(temp, source)
+        return (f"patched: {rel(root,source)}\nbackup: {rel(root,backup)}\n"
+                f"original_sha256: {hashlib.sha256(backup.read_bytes()).hexdigest()}\n"
+                f"patched_sha256: {hashlib.sha256(source.read_bytes()).hexdigest()}\n"
+                "changes: accepts 32-bit chunk size_t; reads string lengths as uint32; "
+                "validates remaining Lua 5.1 header fields")
+    if op == "luadec-home-refresh" and not rest:
+        # Back up the prior private executable, then atomically install the rebuilt ELF.
+        source = safe_path(root, ".bridge-tools/luadec/luadec/luadec")
+        if not source.is_file() or source.is_symlink():
+            raise ValueError("Expected rebuilt LuaDec ELF is missing or symlinked")
+        with source.open("rb") as handle:
+            if handle.read(4) != b"\x7fELF":
+                raise ValueError("Rebuilt LuaDec output is not an ELF executable")
+        size = source.stat().st_size
+        if size < 4096 or size > 5 * 1024 * 1024:
+            raise ValueError("Rebuilt ELF size is outside the 4-KiB..5-MiB limit")
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luadec"
+        if private_dir.is_symlink() or not private_dir.is_dir():
+            raise ValueError("Private LuaDec directory is missing or symlinked")
+        dest = private_dir / "luadec"
+        if not dest.is_file() or dest.is_symlink():
+            raise ValueError("Existing private LuaDec executable missing or symlinked")
+        backup = private_dir / "luadec.pre-size-t"
+        if backup.exists() or backup.is_symlink():
+            raise FileExistsError("Private executable backup already exists; refusing overwrite")
+        shutil.copy2(dest, backup)
+        temp = private_dir / "luadec.new"
+        if temp.exists() or temp.is_symlink():
+            raise FileExistsError("Private temporary executable already exists; refusing overwrite")
+        shutil.copyfile(source, temp)
+        os.chmod(temp, 0o700)
+        source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+        if hashlib.sha256(temp.read_bytes()).hexdigest() != source_hash:
+            raise RuntimeError("Rebuilt executable copy verification failed")
+        os.replace(temp, dest)
+        return (f"installed: {dest}\nbackup: {backup}\nsize: {size}\n"
+                f"sha256: {source_hash}\noriginal_private_backup_sha256: "
+                f"{hashlib.sha256(backup.read_bytes()).hexdigest()}")
 
     if op == "luadec-effects" and not rest:
         # Decompile only the previously extracted, hash-pinned Effects.luac.
@@ -253,7 +357,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         if not build_dir.is_dir() or (build_dir != build_root and build_root not in build_dir.parents):
             raise ValueError("make is restricted to directories inside " + BUILD_ROOT + "/luadec")
         make_args = rest[1:]
-        allowed_make_args = {"linux", "LUAVER=5.1"}
+        allowed_make_args = {"linux", "LUAVER=5.1", "luadec"}
         if any(arg not in allowed_make_args for arg in make_args):
             raise ValueError("Allowed make arguments: linux, LUAVER=5.1")
         exe = shutil.which("make")
