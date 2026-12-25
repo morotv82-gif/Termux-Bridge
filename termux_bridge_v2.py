@@ -148,15 +148,18 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
     if op == "luadec-test" and not rest:
         # Run one fixed, locally built executable with one fixed harmless argument.
         # No caller-supplied path, flags, input file, or arbitrary executable.
-        candidate = (root / BUILD_ROOT / "luadec" / "luadec" / "luadec").resolve(strict=True)
+        candidate_path = root / BUILD_ROOT / "luadec" / "luadec" / "luadec"
         expected_parent = (root / BUILD_ROOT / "luadec" / "luadec").resolve(strict=True)
-        if candidate.parent != expected_parent or not candidate.is_file() or candidate.is_symlink():
+        if candidate_path.is_symlink() or candidate_path.parent.resolve(strict=True) != expected_parent:
             raise ValueError("LuaDec test target is not the expected regular file")
+        candidate = candidate_path.resolve(strict=True)
+        if not candidate.is_file():
+            raise ValueError("LuaDec test target is not a regular file")
         size = candidate.stat().st_size
         if size < 4 or size > 5 * 1024 * 1024:
             raise ValueError("LuaDec executable size is outside the 4-byte..5-MiB test limit")
         with candidate.open("rb") as handle:
-            if handle.read(4) != b"\\x7fELF":
+            if handle.read(4) != b"\x7fELF":
                 raise ValueError("LuaDec test target is not an ELF executable")
         try:
             rc, out = run_process([str(candidate), "-h"], candidate.parent, timeout=15)
