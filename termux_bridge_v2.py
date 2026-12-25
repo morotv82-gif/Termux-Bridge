@@ -857,14 +857,25 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         backup_dir = root / BACKUP_DIR
         backup_dir.mkdir(exist_ok=True)
         project_backup = backup_dir / "luadec.pre-force-relink"
-        if project_backup.exists() or project_backup.is_symlink():
-            raise FileExistsError("Project executable backup already exists; refusing overwrite")
-        shutil.copy2(project_exe, project_backup)
         old_hash = hashlib.sha256(project_exe.read_bytes()).hexdigest()
+        if project_backup.exists() or project_backup.is_symlink():
+            if project_backup.is_symlink() or not project_backup.is_file():
+                raise FileExistsError("Existing project backup is not a regular file")
+            backup_hash = hashlib.sha256(project_backup.read_bytes()).hexdigest()
+            if backup_hash != old_hash:
+                raise FileExistsError("Existing project backup does not match current executable; refusing overwrite")
+            backup_status = "existing verified backup"
+        else:
+            shutil.copy2(project_exe, project_backup)
+            backup_status = "created verified backup"
         make = shutil.which("make")
         if not make:
             raise RuntimeError("make executable not found")
+        rc_lua, out_lua = run_process([make, "-B", "linux"], lua_src, timeout=BUILD_TIMEOUT)
+        if rc_lua != 0:
+            return f"lua_runtime_build_exit_code: {rc_lua}\\nproject_backup: {rel(root,project_backup)}\\n{out_lua}"
         rc, out = run_process([make, "-B", "luadec", "LUAVER=5.1"], tool_dir, timeout=BUILD_TIMEOUT)
+        out = "=== forced Lua 5.1 runtime rebuild ===\\n" + out_lua + "\\n=== LuaDec relink ===\\n" + out
         if rc != 0:
             return f"force_relink_exit_code: {rc}\\nproject_backup: {rel(root,project_backup)}\\n{out}"
         if not project_exe.is_file() or not project_exe.read_bytes().startswith(b"\x7fELF"):
