@@ -114,6 +114,7 @@ luadec-home-refresh  (backs up the existing private LuaDec ELF, then installs th
 luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then runs only -h; refuses overwrite; 15-second limit)
 luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
 luadec-effects-inspect  (read-only status, hashes, signatures and bounded preview of existing private Effects files)
+luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
     if op == "bridge-info" and not rest:
         import sys
@@ -121,7 +122,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.5\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-loader-audit")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -356,6 +357,52 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         return (f"installed: {dest}\nbackup: {backup}\nsize: {size}\n"
                 f"sha256: {source_hash}\noriginal_private_backup_sha256: "
                 f"{hashlib.sha256(backup.read_bytes()).hexdigest()}")
+
+    if op == "luadec-loader-audit" and not rest:
+        # Read-only audit of the exact loader source, compiled objects and executable copies.
+        # No files are created, modified, or removed.
+        paths = [
+            ".bridge-tools/luadec/lua-5.1/src/Makefile",
+            ".bridge-tools/luadec/lua-5.1/src/lundump.c",
+            ".bridge-tools/luadec/lua-5.1/src/lundump.o",
+            ".bridge-tools/luadec/lua-5.1/src/liblua.a",
+            ".bridge-tools/luadec/luadec/Makefile",
+            ".bridge-tools/luadec/luadec/luadec",
+        ]
+        reports = []
+        for relpath in paths:
+            p = safe_path(root, relpath, must_exist=False)
+            if not p.exists():
+                reports.append(f"{relpath}: MISSING")
+                continue
+            if p.is_symlink() or not p.is_file():
+                reports.append(f"{relpath}: REFUSED (not a regular file)")
+                continue
+            data = p.read_bytes()
+            reports.append(f"{relpath}: size={len(data)} sha256={hashlib.sha256(data).hexdigest()}")
+            if relpath.endswith("/lundump.c"):
+                source = data.decode("utf-8", errors="replace").splitlines()
+                for i, line in enumerate(source):
+                    if "LoadHeader" in line or "size_t_size" in line or 'bad header' in line or "memcmp(h" in line:
+                        lo, hi = max(0, i-2), min(len(source), i+5)
+                        reports.append("--- loader source context ---")
+                        reports.extend(f"{j+1}: {source[j]}" for j in range(lo, hi))
+            if relpath.endswith("/src/Makefile"):
+                source = data.decode("utf-8", errors="replace").splitlines()
+                matches = [(i+1,line) for i,line in enumerate(source)
+                           if "lundump" in line or "CORE_O" in line or "liblua.a" in line]
+                reports.append("--- Lua build linkage ---")
+                reports.extend(f"{n}: {line}" for n,line in matches[:30])
+        home = pathlib.Path.home().resolve(strict=True)
+        private = home / ".bridge-tools" / "luadec" / "luadec"
+        if private.is_symlink():
+            reports.append("private LuaDec: SYMLINK REFUSED")
+        elif private.is_file():
+            data = private.read_bytes()
+            reports.append(f"private LuaDec: size={len(data)} sha256={hashlib.sha256(data).hexdigest()}")
+        else:
+            reports.append("private LuaDec: MISSING")
+        return "\\n".join(reports)
 
     if op == "luadec-effects-inspect" and not rest:
         # Read-only inspection of fixed private paths; never writes, deletes, or follows symlinks.
