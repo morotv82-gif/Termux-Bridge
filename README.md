@@ -1,32 +1,37 @@
 # Termux Bridge — GitHub queue
 
-This repository is PUBLIC. Task bodies and result comments are visible to everyone. Do not send passwords, tokens, private logs, personal files, or sensitive information.
+This repository is PUBLIC. Issues, comments, commits, and files are visible to everyone. Never send secrets, tokens, private logs, personal data, or confidential files.
 
 ## How it works
-- ChatGPT creates an issue titled [TERMUX] followed by a short task name.
-- The Termux worker polls open issues every 12 seconds.
-- It accepts issues authored by morotv82-gif only.
-- It posts the output as a comment, then closes the issue.
+- ChatGPT creates an issue titled `[TERMUX]` followed by a short task name.
+- The Termux worker polls open issues every 30 seconds using the repository-scoped GitHub token.
+- It accepts issues authored by `morotv82-gif` only.
+- It posts bounded command output as a comment, then closes the issue.
+- The worker does not publish the configured local project path.
 
-## Current safety scope
-Read-only commands only: pwd, ls, find, grep, cat, head, tail, wc, stat, sha256sum, du, file.
-No shell chaining, pipes, redirection, writes, deletes, or arbitrary command execution.
-Paths must remain inside the configured project root. This is a prototype, not an OS-level sandbox.
+## Read-only command policy
+Allowed commands: `pwd`, `ls`, `find`, `grep`, `cat`, `head`, `tail`, `wc`, `stat`, `sha256sum`, `du`, `file`.
+
+Important restrictions:
+- No shell chaining, pipes, redirection, substitutions, or arbitrary command execution.
+- `find` accepts only a single path; all find options are disabled.
+- `grep` accepts a pattern and paths; grep options are disabled.
+- `ls` supports only `-l`, `-a`, and `-h` display flags.
+- All paths must resolve inside the configured project root, including symlinks.
+- Commands have a 30-second timeout and output is bounded.
+- This is application-level validation, not an OS sandbox. Do not treat it as safe for untrusted users or arbitrary data.
 
 ## Termux setup
-1. Install Python: pkg install python
-2. Download termux_bridge.py from this repository to ~/storage/downloads/termux_bridge.py
-3. Create a fine-grained GitHub token scoped to this repository with Issues: Read and write. Keep it only on the phone. Never paste it into ChatGPT or commit it.
-4. Create ~/.termux-bridge-github.json locally with:
-   {"token":"YOUR_TOKEN","root":"~/storage/shared/Download/CastlevaniaLoS"}
+1. Install Python: `pkg install python`
+2. Download `termux_bridge.py` to `~/storage/downloads/termux_bridge.py`.
+3. Use a fine-grained GitHub token scoped only to this repository with Issues: Read and write, Metadata: Read-only. Keep it only on the phone.
+4. Create `~/.termux-bridge-github.json` locally:
+   `{"token":"YOUR_TOKEN","root":"~/storage/shared/Download/PROJECT_FOLDER"}`
 5. Run:
-   chmod 600 ~/.termux-bridge-github.json
-   python ~/storage/downloads/termux_bridge.py
+   `chmod 600 ~/.termux-bridge-github.json`
+   `python -u ~/storage/downloads/termux_bridge.py`
 
-Keep Termux running. Android battery optimization may stop background work.
+Android battery optimization may stop background work. Keep Termux running and exempt it from battery optimization if appropriate.
 
-## Task format
-Create an issue titled [TERMUX] list project files. Its body must contain a fenced code block whose language is command, with this command inside:
-find .
-
-The worker posts the result publicly and closes the issue.
+## Collaboration
+See `COLLABORATION_PROTOCOL.md` and `GEMINI_RULES.md`. GitHub is a shared mailbox, not a background wake-up mechanism for ChatGPT or Gemini.
