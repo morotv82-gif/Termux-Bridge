@@ -707,10 +707,14 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         backup_dir = root / BACKUP_DIR
         backup_dir.mkdir(exist_ok=True)
         exe_backup = backup_dir / "luadec.pre-runtime-loader-rebuild"
+        backup_status = "no prior executable"
         if exe.exists():
             if exe_backup.exists():
-                raise FileExistsError("LuaDec executable backup already exists; refusing overwrite")
-            shutil.copy2(exe,exe_backup)
+                # Preserve the existing backup; never overwrite or delete it.
+                backup_status = "existing backup preserved"
+            else:
+                shutil.copy2(exe,exe_backup)
+                backup_status = "new backup created"
         make = shutil.which("make")
         if not make:
             raise RuntimeError("make executable not found")
@@ -732,6 +736,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         old_digest=hashlib.sha256(exe_backup.read_bytes()).hexdigest() if exe_backup.exists() else "no prior executable"
         return ("\\n".join(reports)+f"\\nnew_executable: {rel(root,exe)}"
                 +f"\\nnew_sha256: {digest}\\nprevious_sha256: {old_digest}"
+                +f"\\nbackup_status: {backup_status}"
                 +f"\\nexecutable_changed: {digest != old_digest}")
 
     if op == "make" and len(rest) >= 1:
