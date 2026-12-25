@@ -696,9 +696,15 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             excerpts.append("--- OnSwitchAction exact body ---\\n" +
                             "\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
         name_hits = [n for n,line in enumerate(lines) if "FXBeginEffectSceneLinked" in line]
-        for n in name_hits[:8]:
+        for n in name_hits[:2]:
             lo, hi = max(0,n-3), min(len(lines),n+5)
             excerpts.append("--- FXBeginEffectSceneLinked reference ---\\n" +
+                            "\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
+        linked_marker = "function <Scripts/FX/Effects.lua:1260,1294>"
+        linked_hits = [n for n,line in enumerate(lines) if linked_marker in line]
+        for n in linked_hits[:1]:
+            lo, hi = max(0,n-2), min(len(lines),n+48)
+            excerpts.append("--- FXBeginEffectSceneLinked exact body ---\\n" +
                             "\\n".join(f"{k+1}: {lines[k]}" for k in range(lo,hi)))
         return (f"exit_code: {result.returncode}\\nsource_size: {len(raw)}\\n"
                 f"source_sha256: {expected_sha}\\nluac: {luac}\\n"
