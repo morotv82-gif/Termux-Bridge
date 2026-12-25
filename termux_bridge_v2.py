@@ -852,7 +852,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         patched = lua_loader.read_text(encoding="utf-8")
         if patched.count("size_t_size") != 3 or "unsigned int size32;" not in patched:
             raise ValueError("Patched Lua 5.1 loader not verified; refusing relink")
-        if not project_exe.read_bytes().startswith(b"\\x7fELF"):
+        if not project_exe.read_bytes().startswith(b"\x7fELF"):
             raise ValueError("Existing LuaDec project executable is not ELF")
         backup_dir = root / BACKUP_DIR
         backup_dir.mkdir(exist_ok=True)
@@ -867,7 +867,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         rc, out = run_process([make, "-B", "luadec", "LUAVER=5.1"], tool_dir, timeout=BUILD_TIMEOUT)
         if rc != 0:
             return f"force_relink_exit_code: {rc}\\nproject_backup: {rel(root,project_backup)}\\n{out}"
-        if not project_exe.is_file() or not project_exe.read_bytes().startswith(b"\\x7fELF"):
+        if not project_exe.is_file() or not project_exe.read_bytes().startswith(b"\x7fELF"):
             raise RuntimeError("Forced relink did not produce a valid ELF executable")
         new_hash = hashlib.sha256(project_exe.read_bytes()).hexdigest()
         if new_hash == old_hash:
