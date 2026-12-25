@@ -184,7 +184,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.7\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luac-effects-list,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -676,6 +676,32 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             raise ValueError("Expected exactly one CallbackCaller proto; found " + str(len(hits)))
         n = hits[0]
         return "\\n".join(lines[max(0,n-2):min(len(lines),n+55)])
+    if op == "luac-callback-list" and not rest:
+        source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
+        expected_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        raw = source.read_bytes()
+        if len(raw) != 56901 or hashlib.sha256(raw).hexdigest() != expected_sha:
+            raise ValueError("Effects.luac failed pinned verification")
+        luac = root / ".bridge-tools" / "luadec" / "lua-5.1" / "src" / "luac"
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luac-runner"
+        private_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        runner = private_dir / "luac"
+        if not runner.exists():
+            shutil.copyfile(luac, runner)
+        os.chmod(runner, 0o700)
+        result = subprocess.run([str(runner), "-l", "-l", str(source.resolve(strict=True))],
+            cwd=str(private_dir), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=45, shell=False)
+        lines = (result.stdout or b"").decode("utf-8", errors="replace").splitlines()
+        marker = "function <Scripts/FX/Effects.lua:933,942>"
+        hits = [n for n,line in enumerate(lines) if marker in line]
+        if len(hits) != 1:
+            raise ValueError("Expected exactly one CallbackCaller proto; found " + str(len(hits)))
+        n = hits[0]
+        excerpt = lines[max(0,n-2):min(len(lines),n+55)]
+        return "\\n".join(excerpt)
+
     if op == "luac-effects-list" and not rest:
         # Read-only Lua 5.1 bytecode listing for the hash-pinned Effects chunk.
         source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
