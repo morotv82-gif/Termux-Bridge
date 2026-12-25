@@ -115,6 +115,7 @@ luadec-home-refresh  (backs up the existing private LuaDec ELF, then installs th
 luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then runs only -h; refuses overwrite; 15-second limit)
 luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
 luadec-effects-inspect  (read-only status, hashes, signatures and bounded preview of existing private Effects files)
+luadec-effects-probe  (runs the hash-pinned Effects.luac directly through private LuaDec; captures output in memory; creates or overwrites no files)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
 luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
 bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
@@ -178,7 +179,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.6\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-loader-audit,luadec-full-audit,bridge-self-update")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -538,6 +539,47 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         else:
             reports.append("private LuaDec: MISSING")
         return "\\n".join(reports)
+
+    if op == "luadec-effects-probe" and not rest:
+        # Non-destructive runtime probe: read the verified extracted bytecode directly.
+        # Capture decompiler output in memory; do not create/copy/overwrite any files.
+        source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
+        expected_size = 56901
+        expected_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("Verified Effects.luac source is missing or symlinked")
+        raw_source = source.read_bytes()
+        if len(raw_source) != expected_size or hashlib.sha256(raw_source).hexdigest() != expected_sha:
+            raise ValueError("Effects.luac failed the pinned size/SHA-256 check")
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luadec"
+        exe = private_dir / "luadec"
+        if private_dir.is_symlink() or not private_dir.is_dir() or exe.is_symlink() or not exe.is_file():
+            raise ValueError("Private LuaDec directory or executable is missing/symlinked")
+        if not os.access(exe, os.X_OK):
+            raise PermissionError("Private LuaDec executable is not executable")
+        try:
+            result = subprocess.run([str(exe), str(source.resolve(strict=True))],
+                cwd=str(private_dir), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                timeout=90, shell=False)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("LuaDec probe exceeded 90 seconds")
+        output = (result.stdout or b"").decode("utf-8", errors="replace")
+        lines = output.splitlines()
+        hits = []
+        for i, line in enumerate(lines):
+            if "Split" in line or "split" in line or "bad header" in line:
+                lo, hi = max(0, i-3), min(len(lines), i+4)
+                hits.append("\\n".join(f"{j+1}: {lines[j]}" for j in range(lo,hi)))
+                if len(hits) >= 30:
+                    break
+        return (f"exit_code: {result.returncode}\\nsource_size: {len(raw_source)}\\n"
+                f"source_sha256: {expected_sha}\\noutput_bytes: {len(result.stdout or b'')}\\n"
+                f"output_lines: {len(lines)}\\n"
+                f"--- output preview ---\\n{output[:5000]}\\n"
+                f"--- Split/header contexts ---\\n" + ("\\n\\n".join(hits) if hits else "No Split/header error text found.") +
+                "\\nNo files created, modified, or deleted.")
 
     if op == "luadec-effects-inspect" and not rest:
         # Read-only inspection of fixed private paths; never writes, deletes, or follows symlinks.
