@@ -95,6 +95,8 @@ mercury-unpack relative-archive.dat relative-new-directory   (local config must 
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
 No arbitrary shell, Python snippets, package installs, network commands, deletes, or overwrite-in-place."""
+    if op == "bridge-info" and not rest:
+        return "Termux Bridge v2.1 | mercury-scan-match enabled"
     if op == "pwd" and not rest:
         return "project root (local absolute path hidden)"
     if op == "ls" and len(rest) <= 1:
@@ -181,7 +183,7 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
         lines = out.splitlines()
         matched = [line for line in lines if any(term in line.casefold() for term in terms)]
         summary = [f"scan_exit_code: {rc}", f"captured_lines: {len(lines)}", f"matching_lines: {len(matched)}"]
-        return "\\n".join(summary + matched[:250])
+        return "\n".join(summary + matched[:250])
     if op in ("mercury-unpack", "mercury-repack"):
         if not cfg.get("archive_writes", False):
             raise PermissionError("Archive writes are disabled locally. Set archive_writes=true in the phone config only when ready.")
