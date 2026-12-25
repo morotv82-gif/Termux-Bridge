@@ -94,6 +94,8 @@ mercury-version
 mercury-scan relative-archive.dat
 mercury-extract-name relative-archive.dat exact-basename.lbt
 mercury-extract-path relative-archive.dat exact/internal/path.lbt
+lbt-inspect relative-file.lbt
+lbt-search relative-file.lbt term [term ...]
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
@@ -173,6 +175,28 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
                 f"header_hex: {data[:128].hex()}\n"
                 f"printable_strings_found: {len(strings)}\n" +
                 "\n".join(strings[:180]))
+    if op == "lbt-search" and len(rest) >= 2:
+        p = safe_path(root, rest[0])
+        if not p.is_file() or p.suffix.lower() != ".lbt":
+            raise ValueError("lbt-search requires an existing .lbt file")
+        if p.stat().st_size > 5 * 1024 * 1024:
+            raise ValueError("LBT exceeds 5 MiB search limit")
+        terms = [x.casefold() for x in rest[1:]]
+        data = p.read_bytes()
+        import re
+        found = []
+        for pattern, encoding in ((rb"[\x20-\x7e]{4,}", "ASCII"),
+                                  (rb"(?:[\x20-\x7e]\x00){4,}", "UTF16LE")):
+            for match in re.finditer(pattern, data):
+                raw = match.group(0)
+                value = raw.decode("ascii" if encoding == "ASCII" else "utf-16le", "replace").rstrip("\x00")
+                if any(term in value.casefold() for term in terms):
+                    found.append((match.start(), encoding, value[:240]))
+        found.sort(key=lambda item: item[0])
+        lines = [f"path: {rel(root,p)}", f"size: {len(data)}",
+                 f"terms: {', '.join(rest[1:])}", f"matches: {len(found)}"]
+        lines.extend(f"offset=0x{offset:x} {encoding}: {value}" for offset, encoding, value in found[:120])
+        return "\n".join(lines)
     if op == "backup" and len(rest) == 1:
         p = safe_path(root, rest[0])
         if not p.is_file():
