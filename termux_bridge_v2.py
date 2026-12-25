@@ -107,6 +107,9 @@ lbt-extract-range source.lbt offset length new-output.luac  (bounded extraction;
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
+archive-writes-enable  (backs up local Bridge config, then enables archive writes)
+lbt-patch-fixed-string relative-file offset expected_sha old_text new_text  (hash-pinned same-length patch; creates backup)
+archive-replace Data00.dat new-archive.dat expected_old_sha expected_new_sha  (backs up and atomically replaces original Data00.dat)
 pkg-install package [package ...]  (allowlisted Termux packages only)
 git-clone owner/repo relative-destination  (allowlisted public repositories only)
 make relative-build-directory [linux|LUAVER=5.1]  (only inside .bridge-tools/luadec)
@@ -945,6 +948,152 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                  f"terms: {', '.join(rest[1:])}", f"matches: {len(found)}"]
         lines.extend(f"offset=0x{offset:x} {encoding}: {value}" for offset, encoding, value in found[:120])
         return "\n".join(lines)
+
+    if op == "archive-writes-enable" and not rest:
+        if CONFIG.is_symlink() or not CONFIG.is_file():
+            raise ValueError("Bridge config is missing or symlinked")
+        current_cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+        if current_cfg.get("archive_writes") is True:
+            cfg["archive_writes"] = True
+            return "archive_writes already enabled"
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        config_backup = CONFIG.with_name(CONFIG.name + ".pre-archive-writes." + stamp + ".bak")
+        if config_backup.exists() or config_backup.is_symlink():
+            raise FileExistsError("Config backup already exists; refusing overwrite")
+        shutil.copy2(CONFIG, config_backup)
+        temp_config = CONFIG.with_name(CONFIG.name + ".archive-writes.tmp")
+        if temp_config.exists() or temp_config.is_symlink():
+            raise FileExistsError("Config temporary file already exists; refusing overwrite")
+        current_cfg["archive_writes"] = True
+        try:
+            with temp_config.open("x", encoding="utf-8") as handle:
+                json.dump(current_cfg, handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+            os.chmod(temp_config, CONFIG.stat().st_mode & 0o777)
+            os.replace(temp_config, CONFIG)
+        except Exception:
+            if temp_config.exists():
+                temp_config.unlink()
+            raise
+        cfg["archive_writes"] = True
+        return f"archive_writes enabled\nconfig_backup: {config_backup}"
+
+    if op == "lbt-patch-fixed-string" and len(rest) == 5:
+        rel_arg, offset_arg, expected_sha, old_text, new_text = rest
+        candidate = root / rel_arg
+        if candidate.is_symlink():
+            raise ValueError("Refusing symlinked LBT patch target")
+        p = safe_path(root, rel_arg)
+        if not p.is_file() or p.suffix.lower() != ".lbt" or p.name != "char_iceelemental.lbt":
+            raise ValueError("This patch command is restricted to char_iceelemental.lbt")
+        if old_text != "SwitchSndLoop1" or new_text != "Effects.NoopXX":
+            raise ValueError("Only the approved same-length SwitchSndLoop1 guard patch is allowed")
+        if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha.lower()):
+            raise ValueError("Expected SHA-256 must contain 64 hexadecimal characters")
+        try:
+            offset = int(offset_arg, 0)
+        except ValueError:
+            raise ValueError("Patch offset must be decimal or 0x-prefixed")
+        old_bytes = old_text.encode("ascii")
+        new_bytes = new_text.encode("ascii")
+        if len(old_bytes) != len(new_bytes):
+            raise ValueError("Patch must preserve exact byte length")
+        raw = p.read_bytes()
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        if actual_sha != expected_sha.lower():
+            raise ValueError("LBT source SHA-256 mismatch; no changes made")
+        if offset < 0 or offset + len(old_bytes) > len(raw) or raw[offset:offset+len(old_bytes)] != old_bytes:
+            raise ValueError("Expected bytes do not match at requested offset; no changes made")
+        backup_root = root / BACKUP_DIR
+        if backup_root.is_symlink():
+            raise ValueError("Refusing symlinked backup directory")
+        backup_root.mkdir(exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = backup_root / (p.name + ".pre-fx-guard." + stamp + ".bak")
+        if backup.exists() or backup.is_symlink():
+            raise FileExistsError("LBT backup already exists; refusing overwrite")
+        shutil.copy2(p, backup)
+        temp_path = p.with_name(p.name + ".patch.tmp")
+        if temp_path.exists() or temp_path.is_symlink():
+            raise FileExistsError("LBT patch temporary file already exists; refusing overwrite")
+        patched = bytearray(raw)
+        patched[offset:offset+len(old_bytes)] = new_bytes
+        try:
+            with temp_path.open("xb") as handle:
+                handle.write(patched)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp_path, p.stat().st_mode & 0o777)
+            os.replace(temp_path, p)
+        except Exception:
+            if temp_path.exists():
+                temp_path.unlink()
+            raise
+        final_data = p.read_bytes()
+        new_sha = hashlib.sha256(final_data).hexdigest()
+        if final_data[offset:offset+len(new_bytes)] != new_bytes or len(final_data) != len(raw):
+            restore_path = p.with_name(p.name + ".restore.tmp")
+            if restore_path.exists() or restore_path.is_symlink():
+                raise RuntimeError("Patch verification failed and restore path is occupied; backup retained")
+            shutil.copy2(backup, restore_path)
+            os.replace(restore_path, p)
+            raise RuntimeError("Patch verification failed; original restored from backup")
+        return (f"patched: {rel(root,p)}\noffset: 0x{offset:x}\n"
+                f"old: {old_text}\nnew: {new_text}\nbytes_preserved: {len(final_data)}\n"
+                f"old_sha256: {actual_sha}\nnew_sha256: {new_sha}\nbackup: {rel(root,backup)}")
+
+    if op == "archive-replace" and len(rest) == 4:
+        if not cfg.get("archive_writes", False):
+            raise PermissionError("Archive writes are disabled locally; run archive-writes-enable first")
+        target_arg, source_arg, expected_old_sha, expected_new_sha = rest
+        if target_arg != "Data00.dat":
+            raise ValueError("Archive replacement is restricted to the original Data00.dat")
+        target_candidate = root / target_arg
+        source_candidate = root / source_arg
+        if target_candidate.is_symlink() or source_candidate.is_symlink():
+            raise ValueError("Refusing symlinked archive paths")
+        target = safe_path(root, target_arg)
+        source = safe_path(root, source_arg)
+        if target == source or not target.is_file() or not source.is_file() or source.suffix.lower() != ".dat":
+            raise ValueError("Expected existing Data00.dat and a separate replacement .dat archive")
+        def hash_file(path):
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+        if len(expected_old_sha) != 64 or len(expected_new_sha) != 64:
+            raise ValueError("Both expected SHA-256 values must be 64 hexadecimal characters")
+        old_sha = hash_file(target)
+        new_sha = hash_file(source)
+        if old_sha != expected_old_sha.lower():
+            raise ValueError("Original Data00.dat SHA-256 mismatch; no replacement made")
+        if new_sha != expected_new_sha.lower():
+            raise ValueError("Replacement archive SHA-256 mismatch; no replacement made")
+        backup_root = root / BACKUP_DIR
+        if backup_root.is_symlink():
+            raise ValueError("Refusing symlinked backup directory")
+        backup_root.mkdir(exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = backup_root / (target.name + ".pre-replace." + stamp + ".bak")
+        if backup.exists() or backup.is_symlink():
+            raise FileExistsError("Archive backup already exists; refusing overwrite")
+        shutil.copy2(target, backup)
+        if hash_file(backup) != old_sha:
+            raise RuntimeError("Original archive backup verification failed; replacement aborted")
+        os.replace(source, target)
+        final_sha = hash_file(target)
+        if final_sha != new_sha:
+            restore_path = target.with_name(target.name + ".restore.tmp")
+            if restore_path.exists() or restore_path.is_symlink():
+                raise RuntimeError("Replacement verification failed and restore path is occupied; backup retained")
+            shutil.copy2(backup, restore_path)
+            os.replace(restore_path, target)
+            raise RuntimeError("Replacement verification failed; original restored from backup")
+        return (f"replaced: {rel(root,target)}\nold_sha256: {old_sha}\n"
+                f"new_sha256: {final_sha}\nbytes: {target.stat().st_size}\n"
+                f"backup: {rel(root,backup)}")
+
     if op == "backup" and len(rest) == 1:
         p = safe_path(root, rest[0])
         if not p.is_file():
