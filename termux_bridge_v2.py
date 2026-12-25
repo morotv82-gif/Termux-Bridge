@@ -598,6 +598,48 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                 f"--- Split/header contexts ---\\n" + ("\\n\\n".join(hits) if hits else "No Split/header error text found.") +
                 "\\nNo files created, modified, or deleted.")
 
+    if op == "luadec-effects-report" and not rest:
+        # Hash-pinned, in-memory static report. Does not create or modify files.
+        source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
+        expected_size = 56901
+        expected_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("Verified Effects.luac source is missing or symlinked")
+        raw_source = source.read_bytes()
+        if len(raw_source) != expected_size or hashlib.sha256(raw_source).hexdigest() != expected_sha:
+            raise ValueError("Effects.luac failed the pinned size/SHA-256 check")
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luadec"
+        exe = private_dir / "luadec"
+        if private_dir.is_symlink() or not private_dir.is_dir() or exe.is_symlink() or not exe.is_file():
+            raise ValueError("Private LuaDec directory or executable is missing/symlinked")
+        if not os.access(exe, os.X_OK):
+            raise PermissionError("Private LuaDec executable is not executable")
+        result = subprocess.run([str(exe), str(source.resolve(strict=True))],
+            cwd=str(private_dir), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90, shell=False)
+        output = (result.stdout or b"").decode("utf-8", errors="replace")
+        lines = output.splitlines()
+        terms = ("Effects.CallbackCaller", "Track.Info", "Effects.FXNoBlockAttack",
+                 "Effects.Preload", "DECOMPILER ERROR")
+        excerpts = []
+        used = set()
+        for term in terms:
+            matches = [i for i,line in enumerate(lines) if term in line]
+            for i in matches[:12]:
+                lo, hi = max(0, i-4), min(len(lines), i+14)
+                key = (lo,hi)
+                if key not in used:
+                    used.add(key)
+                    excerpts.append(f"--- {term} at lines {lo+1}-{hi} ---\\n" +
+                                    "\\n".join(f"{j+1}: {lines[j]}" for j in range(lo,hi)))
+        return (f"exit_code: {result.returncode}\\nsource_size: {len(raw_source)}\\n"
+                f"source_sha256: {expected_sha}\\noutput_bytes: {len(result.stdout or b'')}\\n"
+                f"output_lines: {len(lines)}\\ndecompiler_error_count: {sum('DECOMPILER ERROR' in x for x in lines)}\\n"
+                f"replacement_character_count: {output.count(chr(0xfffd))}\\n" +
+                ("\\n\\n".join(excerpts) if excerpts else "No requested symbols found.") +
+                "\\nNo files created, modified, or deleted.")
+
     if op == "luadec-effects-inspect" and not rest:
         # Read-only inspection of fixed private paths; never writes, deletes, or follows symlinks.
         home = pathlib.Path.home().resolve(strict=True)
