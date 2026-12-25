@@ -9,9 +9,9 @@ This repository is PUBLIC. Task bodies and result comments are visible to everyo
 - It posts the output as a comment, then closes the issue.
 
 ## Current safety scope
-Read-only commands only: pwd, ls, find, grep, cat, head, tail, wc, stat, sha256sum, du, file.
-No shell chaining, pipes, redirection, writes, deletes, or arbitrary command execution.
-Paths must remain inside the configured project root. This is a prototype, not an OS-level sandbox.
+Read-only inspection commands: pwd, ls, grep, cat, head, tail, wc, stat, sha256sum, du, file.
+The worker handles these commands in Python; it does not invoke a shell or subprocess. `find` is intentionally disabled.
+Options are restricted, file reads have size limits, and resolved paths must remain inside the configured project root (including symlink checks). Public issue bodies and result comments remain visible to everyone. This is a prototype, not an OS-level sandbox.
 
 ## Termux setup
 1. Install Python: pkg install python
@@ -27,6 +27,6 @@ Keep Termux running. Android battery optimization may stop background work.
 
 ## Task format
 Create an issue titled [TERMUX] list project files. Its body must contain a fenced code block whose language is command, with this command inside:
-find .
+ls -lah .
 
 The worker posts the result publicly and closes the issue.
