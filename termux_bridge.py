@@ -289,8 +289,10 @@ def main():
                     command = body.split(marker, 1)[1].split(chr(96) * 3, 1)[0].strip()
                     try:
                         result = run_command(command, root)
-                    except Exception as exc:
+                    except ValueError as exc:
                         result = "ERROR: " + str(exc)
+                    except Exception:
+                        result = "ERROR: تعذر تنفيذ الفحص؛ تفاصيل النظام مخفية."
                 comment = "### Termux Bridge result\n\n" + chr(96)*3 + "text\n" + result[:MAX_OUTPUT] + "\n" + chr(96)*3
                 request(API + "/repos/" + REPO + "/issues/" + str(number) + "/comments", token, "POST", {"body": comment})
                 request(API + "/repos/" + REPO + "/issues/" + str(number), token, "PATCH", {"state": "closed"})
