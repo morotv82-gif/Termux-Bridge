@@ -97,6 +97,7 @@ mercury-extract-path relative-archive.dat exact/internal/path.lbt
 lbt-inspect relative-file.lbt
 lbt-search relative-file.lbt term [term ...]
 lbt-context relative-file.lbt offset [length]  (read-only hex context; max 512 bytes)
+lbt-extract-range source.lbt offset length new-output.luac  (bounded extraction; refuses overwrite; max 5 MiB)
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
@@ -204,6 +205,38 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
             textpart = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
             lines.append(f"{offset+i:08x}  {hexpart:<47}  {textpart}")
         return "\n".join(lines)
+    if op == "lbt-extract-range" and len(rest) == 4:
+        src = safe_path(root, rest[0])
+        if not src.is_file() or src.suffix.lower() != ".lbt":
+            raise ValueError("lbt-extract-range requires an existing .lbt source")
+        try:
+            offset = int(rest[1], 0)
+            length = int(rest[2], 0)
+        except ValueError:
+            raise ValueError("Offset and length must be decimal or 0x-prefixed integers")
+        if offset < 0 or length < 16 or length > 5 * 1024 * 1024:
+            raise ValueError("Offset must be nonnegative; length must be 16 bytes..5 MiB")
+        if offset + length > src.stat().st_size:
+            raise ValueError("Requested range extends beyond source file")
+        dest = safe_path(root, rest[3], must_exist=False)
+        if dest == src or dest.exists():
+            raise FileExistsError("Refusing to overwrite source or existing output")
+        if dest.suffix.lower() != ".luac":
+            raise ValueError("Output filename must end in .luac")
+        with src.open("rb") as handle:
+            handle.seek(offset)
+            data = handle.read(length)
+        if len(data) != length:
+            raise ValueError("Short read while extracting byte range")
+        if not data.startswith(bytes([0x1b]) + b"LuaQ"):
+            raise ValueError("Range does not begin with a standard Lua 5.1 bytecode signature")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with dest.open("xb") as handle:
+            handle.write(data)
+        return (f"Extracted Lua 5.1 candidate: {rel(root,dest)}\n"
+                f"source: {rel(root,src)}\noffset: 0x{offset:x}\n"
+                f"bytes: {len(data)}\nsha256: {hashlib.sha256(data).hexdigest()}")
+
     if op == "lbt-search" and len(rest) >= 2:
         p = safe_path(root, rest[0])
         if not p.is_file() or p.suffix.lower() != ".lbt":
