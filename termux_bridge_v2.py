@@ -120,6 +120,7 @@ luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then ru
 luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
 luadec-effects-inspect  (read-only status, hashes, signatures and bounded preview of existing private Effects files)
 luadec-effects-probe  (runs the hash-pinned Effects.luac directly through private LuaDec; captures output in memory; creates or overwrites no files)
+luadec-iceelemental  (decompiles only the hash-pinned extracted IceElemental.lua.luac in memory; read-only)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
 luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
 bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
@@ -559,6 +560,58 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         else:
             reports.append("private LuaDec: MISSING")
         return "\\n".join(reports)
+
+    if op == "luadec-iceelemental" and not rest:
+        # Read-only, hash-pinned decompilation of the extracted IceElemental Lua 5.1 chunk.
+        source = root / ".bridge-work" / "IceElemental.lua.luac"
+        expected_size = 124546
+        expected_sha = "67ad9525f9b5dd5739bde30658b6778f99a097153e0185ae7081b9b892c35fdf"
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("Verified IceElemental Lua chunk is missing or symlinked")
+        raw_source = source.read_bytes()
+        if len(raw_source) != expected_size or hashlib.sha256(raw_source).hexdigest() != expected_sha:
+            raise ValueError("IceElemental Lua chunk failed the pinned size/SHA-256 check")
+        if not raw_source.startswith(b"\x1bLuaQ"):
+            raise ValueError("Extracted file does not have the expected Lua 5.1 signature")
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luadec"
+        exe = private_dir / "luadec"
+        if private_dir.is_symlink() or not private_dir.is_dir() or exe.is_symlink() or not exe.is_file():
+            raise ValueError("Private LuaDec directory or executable is missing/symlinked")
+        if not os.access(exe, os.X_OK):
+            raise PermissionError("Private LuaDec executable is not executable")
+        try:
+            result = subprocess.run([str(exe), str(source.resolve(strict=True))],
+                cwd=str(private_dir), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                timeout=90, shell=False)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("IceElemental LuaDec probe exceeded 90 seconds")
+        output = (result.stdout or b"").decode("utf-8", errors="replace")
+        lines = output.splitlines()
+        terms = ("ColosusEvent", "StartLinkHand", "LinkHandOff", "AbortLinkHand",
+                 "SetOnLine", "GetLineHelperManager", "ForearmAttackRight",
+                 "ForearmAttackLeft", "Hook.LinearGrip", "R2")
+        excerpts = []
+        used = set()
+        for term in terms:
+            matches = [i for i, line in enumerate(lines) if term in line]
+            for i in matches[:3]:
+                lo, hi = max(0, i-4), min(len(lines), i+10)
+                key = (lo, hi)
+                if key not in used:
+                    used.add(key)
+                    excerpts.append(f"--- {term} at lines {lo+1}-{hi} ---\n" +
+                                    "\n".join(f"{j+1}: {lines[j]}" for j in range(lo, hi)))
+                if len(excerpts) >= 16:
+                    break
+            if len(excerpts) >= 16:
+                break
+        detail = "\n\n".join(excerpts) if excerpts else output[:10000]
+        return (f"exit_code: {result.returncode}\nsource_size: {len(raw_source)}\n"
+                f"source_sha256: {expected_sha}\noutput_bytes: {len(result.stdout or b'')}\n"
+                f"output_lines: {len(lines)}\n--- relevant decompiler output ---\n"
+                f"{detail[:MAX_OUTPUT]}\nRead-only: no files created, modified, or deleted.")
 
     if op == "luadec-effects-probe" and not rest:
         # Non-destructive runtime probe: read the verified extracted bytecode directly.
