@@ -665,13 +665,26 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         luac = root / ".bridge-tools" / "luadec" / "lua-5.1" / "src" / "luac"
         if luac.is_symlink() or not luac.is_file():
             raise ValueError("Lua 5.1 luac executable is missing or symlinked")
-        # Restore executable permission on the verified local tool only.
-        if not os.access(luac, os.X_OK):
-            os.chmod(luac, 0o700)
-        if not os.access(luac, os.X_OK):
-            raise ValueError("Could not enable execution for the local Lua 5.1 luac tool")
-        result = subprocess.run([str(luac), "-l", "-l", str(source.resolve(strict=True))],
-            cwd=str(luac.parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        # Shared Android storage may be mounted noexec; stage the verified tool in Termux HOME.
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luac-runner"
+        if private_dir.is_symlink():
+            raise ValueError("Private luac runner directory is symlinked")
+        private_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        runner = private_dir / "luac"
+        if runner.is_symlink():
+            raise ValueError("Private luac runner is symlinked")
+        source_tool_hash = hashlib.sha256(luac.read_bytes()).hexdigest()
+        if runner.exists():
+            if not runner.is_file() or hashlib.sha256(runner.read_bytes()).hexdigest() != source_tool_hash:
+                raise FileExistsError("Existing private luac runner differs; refusing overwrite")
+        else:
+            shutil.copyfile(luac, runner)
+        os.chmod(runner, 0o700)
+        if not os.access(runner, os.X_OK):
+            raise ValueError("Could not enable execution for private Termux luac runner")
+        result = subprocess.run([str(runner), "-l", "-l", str(source.resolve(strict=True))],
+            cwd=str(private_dir), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=45, shell=False)
         output = (result.stdout or b"").decode("utf-8", errors="replace")
         lines = output.splitlines()
