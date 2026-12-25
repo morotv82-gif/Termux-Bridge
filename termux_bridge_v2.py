@@ -25,7 +25,12 @@ STATE = pathlib.Path.home() / ".termux-bridge-v2-state.json"
 MAX_OUTPUT = 9000
 POLL_SECONDS = 12
 PROCESS_TIMEOUT = 180
+INSTALL_TIMEOUT = 1200
+BUILD_TIMEOUT = 900
 BACKUP_DIR = ".bridge-backups"
+BUILD_ROOT = ".bridge-tools"
+ALLOWED_PACKAGES = {"git", "clang", "make", "cmake", "python"}
+ALLOWED_GIT_REPOS = {"viruscamp/luadec"}
 
 def request(url, token, method="GET", payload=None):
     headers = {
@@ -101,7 +106,10 @@ lbt-extract-range source.lbt offset length new-output.luac  (bounded extraction;
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
-No arbitrary shell, Python snippets, package installs, network commands, deletes, or overwrite-in-place."""
+pkg-install package [package ...]  (allowlisted Termux packages only)
+git-clone owner/repo relative-destination  (allowlisted public repositories only)
+make relative-build-directory [linux|LUAVER=5.1]  (only inside .bridge-tools/luadec)
+No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
     if op == "bridge-info" and not rest:
         import sys
         script = pathlib.Path(__file__).resolve()
@@ -109,6 +117,47 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
         return (f"Termux Bridge v2.4\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
                 "features: lbt-inspect,lbt-search,mercury-extract-path")
+    if op == "pkg-install" and len(rest) >= 1:
+        packages = [x.lower() for x in rest]
+        if any(x not in ALLOWED_PACKAGES for x in packages):
+            raise ValueError("Only these packages are allowed: " + ", ".join(sorted(ALLOWED_PACKAGES)))
+        exe = shutil.which("pkg")
+        if not exe:
+            raise RuntimeError("Termux pkg command not found")
+        rc, out = run_process([exe, "install", "-y", *packages], root, timeout=INSTALL_TIMEOUT)
+        return f"exit_code: {rc}\\npackages: {', '.join(packages)}\\n{out}"
+    if op == "git-clone" and len(rest) == 2:
+        repository, destination_arg = rest
+        if repository not in ALLOWED_GIT_REPOS:
+            raise ValueError("Repository is not allowlisted: " + repository)
+        dest = safe_path(root, destination_arg, must_exist=False)
+        build_root = (root / BUILD_ROOT).resolve()
+        if dest != build_root and build_root not in dest.parents:
+            raise ValueError("Clone destination must be inside " + BUILD_ROOT)
+        if dest.exists():
+            raise FileExistsError("Clone destination already exists; refusing overwrite")
+        exe = shutil.which("git")
+        if not exe:
+            raise RuntimeError("git executable not found; run pkg-install git first")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        rc, out = run_process([exe, "clone", "--depth", "1", "--recurse-submodules",
+                               "https://github.com/" + repository + ".git", str(dest)],
+                              root, timeout=INSTALL_TIMEOUT)
+        return f"exit_code: {rc}\\nrepository: {repository}\\ndestination: {rel(root,dest)}\\n{out}"
+    if op == "make" and len(rest) >= 1:
+        build_dir = safe_path(root, rest[0])
+        build_root = (root / BUILD_ROOT / "luadec").resolve()
+        if not build_dir.is_dir() or (build_dir != build_root and build_root not in build_dir.parents):
+            raise ValueError("make is restricted to directories inside " + BUILD_ROOT + "/luadec")
+        make_args = rest[1:]
+        allowed_make_args = {"linux", "LUAVER=5.1"}
+        if any(arg not in allowed_make_args for arg in make_args):
+            raise ValueError("Allowed make arguments: linux, LUAVER=5.1")
+        exe = shutil.which("make")
+        if not exe:
+            raise RuntimeError("make executable not found; run pkg-install make clang first")
+        rc, out = run_process([exe, *make_args], build_dir, timeout=BUILD_TIMEOUT)
+        return f"exit_code: {rc}\\nbuild_directory: {rel(root,build_dir)}\\narguments: {' '.join(make_args) or '(default)'}\\n{out}"
     if op == "pwd" and not rest:
         return "project root (local absolute path hidden)"
     if op == "ls" and len(rest) <= 1:
