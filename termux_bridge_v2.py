@@ -132,7 +132,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         if len(source_bytes) != int(remote.get("size") or -1):
             raise RuntimeError("Downloaded byte count does not match GitHub metadata")
         git_blob_sha = hashlib.sha1(
-            b"blob " + str(len(source_bytes)).encode("ascii") + b"\\0" + source_bytes
+            b"blob " + str(len(source_bytes)).encode("ascii") + b"\0" + source_bytes
         ).hexdigest()
         if git_blob_sha != remote.get("sha"):
             raise RuntimeError("GitHub blob SHA verification failed")
