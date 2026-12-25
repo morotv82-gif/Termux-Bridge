@@ -145,6 +145,33 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
             for chunk in iter(lambda: f.read(1024 * 1024), b""):
                 h.update(chunk)
         return f"{h.hexdigest()}  {rel(root,p)}"
+    if op == "lbt-inspect" and len(rest) == 1:
+        p = safe_path(root, rest[0])
+        if not p.is_file() or p.suffix.lower() != ".lbt":
+            raise ValueError("lbt-inspect requires an existing .lbt file")
+        size = p.stat().st_size
+        if size > 5 * 1024 * 1024:
+            raise ValueError("LBT exceeds 5 MiB inspection limit")
+        data = p.read_bytes()
+        import re
+        ascii_runs = re.findall(rb"[\x20-\x7e]{4,}", data)
+        utf16_runs = re.findall(rb"(?:[\x20-\x7e]\x00){4,}", data)
+        strings = []
+        seen = set()
+        for raw in ascii_runs:
+            value = raw.decode("ascii", "replace")
+            if value not in seen:
+                seen.add(value)
+                strings.append("ASCII: " + value[:240])
+        for raw in utf16_runs:
+            value = raw.decode("utf-16le", "replace").rstrip("\x00")
+            if value and value not in seen:
+                seen.add(value)
+                strings.append("UTF16LE: " + value[:240])
+        return (f"path: {rel(root,p)}\nsize: {size}\n"
+                f"header_hex: {data[:128].hex()}\n"
+                f"printable_strings_found: {len(strings)}\n" +
+                "\n".join(strings[:180]))
     if op == "backup" and len(rest) == 1:
         p = safe_path(root, rest[0])
         if not p.is_file():
