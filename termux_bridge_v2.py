@@ -255,6 +255,72 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                 f"patched_sha256: {hashlib.sha256(source.read_bytes()).hexdigest()}\n"
                 "changes: accepts 32-bit chunk size_t; reads string lengths as uint32; "
                 "validates remaining Lua 5.1 header fields")
+    if op == "luadec-patch-loader-size-t" and not rest:
+        # Patch the actual Lua 5.1 runtime undumper used by the luadec executable.
+        # Keep a backup and refuse duplicate/partial application.
+        source = safe_path(root, ".bridge-tools/luadec/lua-5.1/src/lundump.c")
+        if not source.is_file() or source.is_symlink():
+            raise ValueError("Expected Lua 5.1 runtime lundump.c is missing or symlinked")
+        backup_dir = root / BACKUP_DIR
+        backup_dir.mkdir(exist_ok=True)
+        backup = backup_dir / "lua51-lundump.c.pre-size-t.bak"
+        if backup.exists():
+            raise FileExistsError("Lua 5.1 loader backup already exists; refusing another patch")
+        original = source.read_text(encoding="utf-8")
+        if "size_t_size" in original or "LUADEC_ACCEPT_32BIT_SIZET" in original:
+            raise ValueError("Lua 5.1 loader already appears patched; refusing duplicate patch")
+        old_state = """ const char* name;
+} LoadState;"""
+        new_state = """ const char* name;
+ int size_t_size;
+} LoadState;"""
+        old_string = """ size_t size;
+ LoadVar(S,size);
+ if (size==0)"""
+        new_string = """ size_t size;
+ if (S->size_t_size == 4)
+ {
+  unsigned int size32;
+  LoadVar(S,size32);
+  size=(size_t)size32;
+ }
+ else
+  LoadVar(S,size);
+ if (size==0)"""
+        old_header = """ char h[LUAC_HEADERSIZE];
+ char s[LUAC_HEADERSIZE];
+ luaU_header(h);
+ LoadBlock(S,s,LUAC_HEADERSIZE);
+ IF (memcmp(h,s,LUAC_HEADERSIZE)!=0, "bad header");"""
+        new_header = """ char h[LUAC_HEADERSIZE];
+ char s[LUAC_HEADERSIZE];
+ luaU_header(h);
+ LoadBlock(S,s,LUAC_HEADERSIZE);
+ IF (memcmp(h,s,8)!=0, "bad header");
+ IF (s[8]!=4 && s[8]!=sizeof(size_t), "bad size_t width");
+ IF (memcmp(h+9,s+9,LUAC_HEADERSIZE-9)!=0, "bad header");
+ S->size_t_size=(unsigned char)s[8];"""
+        for old, new, label in ((old_state,new_state,"LoadState"),
+                                (old_string,new_string,"LoadString"),
+                                (old_header,new_header,"LoadHeader")):
+            count = original.count(old)
+            if count != 1:
+                raise ValueError(f"Expected exactly one {label} patch site; found {count}")
+            original = original.replace(old,new,1)
+        if original.count("size_t_size") != 3 or "unsigned int size32;" not in original:
+            raise RuntimeError("Patched Lua runtime loader failed internal verification")
+        shutil.copy2(source, backup)
+        temp = source.with_name(source.name + ".size-t.tmp")
+        if temp.exists() or temp.is_symlink():
+            raise FileExistsError("Lua loader patch temporary file exists; refusing overwrite")
+        with temp.open("x", encoding="utf-8", newline="") as handle:
+            handle.write(original)
+        os.replace(temp, source)
+        return (f"patched: {rel(root,source)}\\nbackup: {rel(root,backup)}\\n"
+                f"original_sha256: {hashlib.sha256(backup.read_bytes()).hexdigest()}\\n"
+                f"patched_sha256: {hashlib.sha256(source.read_bytes()).hexdigest()}\\n"
+                "changes: Lua runtime loader accepts 32-bit chunk size_t and reads string lengths as uint32")
+
     if op == "luadec-home-refresh" and not rest:
         # Back up the prior private executable, then atomically install the rebuilt ELF.
         source = safe_path(root, ".bridge-tools/luadec/luadec/luadec")
