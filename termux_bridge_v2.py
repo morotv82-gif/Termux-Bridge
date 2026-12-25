@@ -173,7 +173,11 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
         exe = shutil.which("mercurykit")
         if not exe:
             raise RuntimeError("mercurykit executable not found in Termux PATH")
-        rc, out = run_process([exe, "scan", str(p), "--verbose"], root, timeout=PROCESS_TIMEOUT)
+        scan = subprocess.run([exe, "scan", str(p), "--verbose"], cwd=str(root),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace",
+                              timeout=PROCESS_TIMEOUT, shell=False)
+        rc, out = scan.returncode, scan.stdout or ""
         lines = out.splitlines()
         matched = [line for line in lines if any(term in line.casefold() for term in terms)]
         summary = [f"scan_exit_code: {rc}", f"captured_lines: {len(lines)}", f"matching_lines: {len(matched)}"]
