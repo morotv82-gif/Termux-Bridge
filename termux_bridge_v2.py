@@ -110,6 +110,7 @@ pkg-install package [package ...]  (allowlisted Termux packages only)
 git-clone owner/repo relative-destination  (allowlisted public repositories only)
 make relative-build-directory [linux|LUAVER=5.1]  (only inside .bridge-tools/luadec)
 luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then runs only -h; refuses overwrite; 15-second limit)
+luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
     if op == "bridge-info" and not rest:
         import sys
@@ -117,7 +118,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.5\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-home-test")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-home-test,luadec-effects")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -184,6 +185,67 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             raise RuntimeError("LuaDec -h exceeded the 15-second test limit")
         return (f"exit_code: {rc}\\nsource: {rel(root,source)}\\n"
                 f"private_executable: {dest}\\nsize: {copied_size}\\n{out}")
+
+    if op == "luadec-effects" and not rest:
+        # Decompile only the previously extracted, hash-pinned Effects.luac.
+        # Copy input to private HOME; never alter the original or overwrite outputs.
+        source_path = root / ".bridge-extracted" / "Data00" / "Effects.luac"
+        if source_path.is_symlink() or not source_path.is_file():
+            raise ValueError("Expected extracted Effects.luac regular file is missing or symlinked")
+        source = source_path.resolve(strict=True)
+        expected_size = 56901
+        expected_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        if source.stat().st_size != expected_size:
+            raise ValueError("Effects.luac size does not match the verified extraction")
+        if hashlib.sha256(source.read_bytes()).hexdigest() != expected_sha:
+            raise ValueError("Effects.luac SHA-256 does not match the verified extraction")
+        home = pathlib.Path.home().resolve(strict=True)
+        private_dir = home / ".bridge-tools" / "luadec"
+        if private_dir.is_symlink() or not private_dir.is_dir():
+            raise ValueError("Private LuaDec directory is missing or symlinked")
+        exe = private_dir / "luadec"
+        if exe.is_symlink() or not exe.is_file():
+            raise ValueError("Private LuaDec executable is missing or symlinked")
+        if not os.access(exe, os.X_OK):
+            raise PermissionError("Private LuaDec executable is not executable")
+        private_input = private_dir / "Effects.luac"
+        output_path = private_dir / "Effects_decompiled.lua"
+        if private_input.exists() or private_input.is_symlink() or output_path.exists() or output_path.is_symlink():
+            raise FileExistsError("Private Effects input/output already exists; refusing overwrite")
+        shutil.copyfile(source, private_input)
+        os.chmod(private_input, 0o600)
+        if hashlib.sha256(private_input.read_bytes()).hexdigest() != expected_sha:
+            raise RuntimeError("Private Effects.luac copy verification failed")
+        try:
+            result = subprocess.run(
+                [str(exe), str(private_input)], cwd=str(private_dir),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, timeout=60, shell=False
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("LuaDec Effects decompilation exceeded 60 seconds")
+        raw = result.stdout or b""
+        if len(raw) > 2 * 1024 * 1024:
+            raise RuntimeError("LuaDec output exceeded the 2-MiB safety limit; output not saved")
+        output_path.write_bytes(raw)
+        os.chmod(output_path, 0o600)
+        decoded = raw.decode("utf-8", errors="replace")
+        lines = decoded.splitlines()
+        hits = []
+        for i, line in enumerate(lines):
+            if "Split" in line or "split" in line:
+                lo, hi = max(0, i-2), min(len(lines), i+3)
+                hits.append((i+1, "\\n".join(f"{j+1}: {lines[j]}" for j in range(lo,hi))))
+                if len(hits) >= 25:
+                    break
+        preview = decoded[:MAX_OUTPUT]
+        hit_text = "\\n\\n".join(f"--- Split context near output line {n} ---\\n{ctx}" for n,ctx in hits)
+        return (f"exit_code: {result.returncode}\\nsource_sha256: {expected_sha}\\n"
+                f"private_input: {private_input}\\noutput_file: {output_path}\\n"
+                f"output_bytes: {len(raw)}\\noutput_lines: {len(lines)}\\n"
+                f"split_matches_shown: {len(hits)}\\n"
+                f"--- output preview (first {MAX_OUTPUT} characters) ---\\n{preview}\\n"
+                f"--- Split contexts ---\\n{hit_text}")
 
     if op == "make" and len(rest) >= 1:
         build_dir = safe_path(root, rest[0])
