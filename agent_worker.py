@@ -19,6 +19,7 @@ OWNER = "morotv82-gif"
 GH_API = "https://api.github.com"
 OA_API = "https://api.openai.com/v1/responses"
 CONFIG = pathlib.Path.home() / ".termux-bridge-agent.json"
+LEGACY_CONFIG = pathlib.Path.home() / ".termux-bridge-github.json"
 STATE = pathlib.Path.home() / ".termux-bridge-agent-state.json"
 MAX_STEPS = 18
 MAX_FILE_BYTES = 180_000
@@ -172,15 +173,22 @@ def run_agent(task, root, api_key):
 
 def main():
     if not CONFIG.exists():
-        raise SystemExit("ملف الإعداد غير موجود: " + str(CONFIG) + "\nأنشئه محلياً ولا ترفعه إلى GitHub.")
+        if not LEGACY_CONFIG.exists():
+            raise SystemExit("إعداد الجسر الأساسي غير موجود: " + str(LEGACY_CONFIG))
+        legacy = json.loads(LEGACY_CONFIG.read_text())
+        starter = {"openai_api_key":"", "root":legacy.get("root","~/storage/shared/Download/CastlevaniaLoS")}
+        CONFIG.write_text(json.dumps(starter, ensure_ascii=False, indent=2))
+        os.chmod(CONFIG, 0o600)
+        raise SystemExit("أنشأت إعداد الوكيل المحلي: " + str(CONFIG) + "\\nأضف مفتاح OpenAI API داخله، ولا ترفعه إلى GitHub.")
     cfg = json.loads(CONFIG.read_text())
-    gh_token = cfg["github_token"].strip()
+    legacy = json.loads(LEGACY_CONFIG.read_text()) if LEGACY_CONFIG.exists() else {}
+    gh_token = (cfg.get("github_token") or legacy.get("token") or "").strip()
+    if not gh_token:
+        raise SystemExit("رمز GitHub المحلي غير موجود في إعداد الجسر.")
     api_key = (os.environ.get("OPENAI_API_KEY") or cfg.get("openai_api_key", "")).strip()
     if not api_key:
         raise SystemExit("أضف OpenAI API key محلياً إلى OPENAI_API_KEY أو ملف الإعداد.")
-    root = pathlib.Path(os.path.expanduser(cfg["root"])).resolve()
-    if not root.is_dir():
-        raise SystemExit("مجلد المشروع غير موجود: " + str(root))
+    root = pathlib.Path(os.path.expanduser(cfg.get("root") or legacy.get("root",""))).resolve()
     os.chmod(CONFIG, 0o600)
     state = json.loads(STATE.read_text()) if STATE.exists() else {"processed":[]}
     processed = set(state.get("processed", []))
