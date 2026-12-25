@@ -688,14 +688,20 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             stderr=subprocess.STDOUT, timeout=45, shell=False)
         output = (result.stdout or b"").decode("utf-8", errors="replace")
         lines = output.splitlines()
-        hits = [i for i,line in enumerate(lines) if "CallbackCaller" in line]
+        targets = [
+            ("CallbackCaller", "function <Scripts/FX/Effects.lua:933"),
+            ("OnSwitchAction", "function <Scripts/FX/Effects.lua:1043"),
+        ]
         excerpts = []
-        for i in hits[:8]:
-            lo, hi = max(0, i-3), min(len(lines), i+100)
-            excerpts.append("\\n".join(f"{j+1}: {lines[j]}" for j in range(lo,hi)))
+        for label, marker in targets:
+            hits = [i for i,line in enumerate(lines) if marker in line]
+            for i in hits[:2]:
+                lo, hi = max(0, i-2), min(len(lines), i+180)
+                excerpts.append(f"--- {label} function body ---\\n" +
+                                "\\n".join(f"{j+1}: {lines[j]}" for j in range(lo,hi)))
         return (f"exit_code: {result.returncode}\\nsource_size: {len(raw)}\\n"
                 f"source_sha256: {expected_sha}\\nluac: {luac}\\n"
-                f"listing_lines: {len(lines)}\\nCallbackCaller_matches: {len(hits)}\\n"
+                f"listing_lines: {len(lines)}\\n"
                 + ("\\n\\n".join(excerpts) if excerpts else output[:12000])
                 + "\\nRead-only: no game files or extracted chunks modified.")
 
