@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import resource
 import shlex
 import subprocess
 import sys
@@ -109,13 +110,17 @@ def parse_command(command, root):
         clean.append(str(target))
     return clean
 
+def limit_output_file():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_OUTPUT, MAX_OUTPUT))
+
 def run_command(command, root):
     clean = parse_command(command, root)
-    # A temporary file bounds captured output on disk; never expose its path.
+    # Enforce the cap in the child process so the temporary file cannot grow unbounded.
     with tempfile.TemporaryFile() as output:
         proc = subprocess.Popen(clean, cwd=str(root), stdin=subprocess.DEVNULL,
                                 stdout=output, stderr=subprocess.STDOUT,
-                                env={"PATH": os.environ.get("PATH", "/system/bin:/system/xbin")})
+                                env={"PATH": os.environ.get("PATH", "/system/bin:/system/xbin")},
+                                preexec_fn=limit_output_file)
         try:
             code = proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
@@ -125,7 +130,7 @@ def run_command(command, root):
         size = output.tell()
         output.seek(max(0, size - MAX_OUTPUT))
         data = output.read(MAX_OUTPUT).decode("utf-8", "replace")
-    prefix = "المخرجات طويلة؛ عُرض آخر جزء فقط.\n" if size > MAX_OUTPUT else ""
+    prefix = "تم بلوغ حد المخرجات؛ عُرض الحد الأقصى فقط.\n" if size >= MAX_OUTPUT else ""
     return "exit_code: " + str(code) + "\n" + prefix + (data or "(بدون مخرجات)")
 
 def save_state(state):
