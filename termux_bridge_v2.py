@@ -96,6 +96,7 @@ mercury-extract-name relative-archive.dat exact-basename.lbt
 mercury-extract-path relative-archive.dat exact/internal/path.lbt
 lbt-inspect relative-file.lbt
 lbt-search relative-file.lbt term [term ...]
+lbt-context relative-file.lbt offset [length]  (read-only hex context; max 512 bytes)
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
@@ -180,6 +181,29 @@ No arbitrary shell, Python snippets, package installs, network commands, deletes
                 f"header_hex: {data[:128].hex()}\n"
                 f"printable_strings_found: {len(strings)}\n" +
                 "\n".join(strings[:180]))
+    if op == "lbt-context" and len(rest) in (2, 3):
+        p = safe_path(root, rest[0])
+        if not p.is_file() or p.suffix.lower() != ".lbt":
+            raise ValueError("lbt-context requires an existing .lbt file")
+        if p.stat().st_size > 5 * 1024 * 1024:
+            raise ValueError("LBT exceeds 5 MiB context limit")
+        try:
+            offset = int(rest[1], 0)
+            length = int(rest[2], 0) if len(rest) == 3 else 256
+        except ValueError:
+            raise ValueError("Offset and length must be decimal or 0x-prefixed integers")
+        if offset < 0 or length < 1 or length > 512 or offset >= p.stat().st_size:
+            raise ValueError("Offset must be in-file; length must be 1..512 bytes")
+        with p.open("rb") as handle:
+            handle.seek(offset)
+            data = handle.read(min(length, p.stat().st_size - offset))
+        lines = [f"path: {rel(root,p)}", f"offset: 0x{offset:x}", f"bytes: {len(data)}"]
+        for i in range(0, len(data), 16):
+            chunk = data[i:i+16]
+            hexpart = " ".join(f"{b:02x}" for b in chunk)
+            textpart = "".join(chr(b) if 32 <= b <= 126 else "." for b in chunk)
+            lines.append(f"{offset+i:08x}  {hexpart:<47}  {textpart}")
+        return "\n".join(lines)
     if op == "lbt-search" and len(rest) >= 2:
         p = safe_path(root, rest[0])
         if not p.is_file() or p.suffix.lower() != ".lbt":
