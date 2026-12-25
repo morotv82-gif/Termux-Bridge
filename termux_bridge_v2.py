@@ -663,8 +663,13 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         if len(raw) != expected_size or hashlib.sha256(raw).hexdigest() != expected_sha:
             raise ValueError("Effects.luac failed pinned size/SHA-256 verification")
         luac = root / ".bridge-tools" / "luadec" / "lua-5.1" / "src" / "luac"
-        if luac.is_symlink() or not luac.is_file() or not os.access(luac, os.X_OK):
-            raise ValueError("Lua 5.1 luac executable is missing, symlinked, or not executable")
+        if luac.is_symlink() or not luac.is_file():
+            raise ValueError("Lua 5.1 luac executable is missing or symlinked")
+        # Restore executable permission on the verified local tool only.
+        if not os.access(luac, os.X_OK):
+            os.chmod(luac, 0o700)
+        if not os.access(luac, os.X_OK):
+            raise ValueError("Could not enable execution for the local Lua 5.1 luac tool")
         result = subprocess.run([str(luac), "-l", "-l", str(source.resolve(strict=True))],
             cwd=str(luac.parent), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=45, shell=False)
