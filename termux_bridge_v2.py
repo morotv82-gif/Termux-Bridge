@@ -122,7 +122,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         # Fixed-source self-update only: no caller-supplied URL, path, branch or code.
         # Fetch the default-branch bridge file through GitHub's Contents API.
         endpoint = API + "/repos/" + REPO + "/contents/termux_bridge_v2.py"
-        remote = request(endpoint, token)
+        remote = request(endpoint, (cfg.get("token") or "").strip())
         if remote.get("type") != "file" or remote.get("path") != "termux_bridge_v2.py":
             raise RuntimeError("GitHub did not return the expected bridge source file")
         encoded = "".join((remote.get("content") or "").split())
