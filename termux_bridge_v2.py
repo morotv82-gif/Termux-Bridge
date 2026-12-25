@@ -107,7 +107,10 @@ lbt-extract-range source.lbt offset length new-output.luac  (bounded extraction;
 mercury-unpack relative-archive.dat relative-new-directory   (local config must enable archive_writes)
 mercury-repack relative-source-directory relative-new-archive.dat (local config must enable archive_writes)
 backup relative-file
-archive-writes-enable  (backs up local Bridge config, then enables archive writes)
+archive-writes-enable  (
+luac-callback-guard-build  (builds and verifies CallbackCaller nil guard; preserves source)
+luac-callback-guard-embed  (backs up and patches verified Effects chunk in unpacked compiledlua.lbt)
+backs up local Bridge config, then enables archive writes)
 lbt-patch-fixed-string relative-file offset expected_sha old_text new_text  (hash-pinned same-length patch; creates backup)
 archive-replace Data00.dat new-archive.dat expected_old_sha expected_new_sha  (backs up and atomically replaces original Data00.dat)
 pkg-install package [package ...]  (allowlisted Termux packages only)
@@ -184,7 +187,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.7\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luac-callback-guard-build,luac-callback-guard-embed,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -702,6 +705,131 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         excerpt = lines[max(0,n-2):min(len(lines),n+55)]
         return "\\n".join(excerpt)
 
+    if op == "luac-callback-guard-build" and not rest:
+        source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
+        expected_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("Verified original Effects.luac is missing or symlinked")
+        raw = source.read_bytes()
+        if len(raw) != 56901 or hashlib.sha256(raw).hexdigest() != expected_sha:
+            raise ValueError("Original Effects.luac size/SHA-256 mismatch")
+        signature = bytes.fromhex("c5000000 c640c001 00018000 41810000 dc808001 05010000 06414002 46c1c001")
+        matches = [m.start() for m in re.finditer(re.escape(signature), raw)]
+        if len(matches) != 1:
+            raise ValueError("Expected one exact CallbackCaller bytecode signature; found " + str(len(matches)))
+        code_offset = matches[0]
+        if raw[code_offset+32:code_offset+40] != bytes.fromhex("81010100 1c818001"):
+            raise ValueError("CallbackCaller instructions 9-10 differ from verified disassembly")
+        patched = bytearray(raw)
+        patched[code_offset+32:code_offset+40] = bytes.fromhex("5700c202 16400780")
+        out = source.with_name("Effects.CallbackGuard.luac")
+        if out.exists() or out.is_symlink():
+            raise FileExistsError("Effects.CallbackGuard.luac already exists; refusing overwrite")
+        temp = out.with_name(out.name + ".tmp")
+        if temp.exists() or temp.is_symlink():
+            raise FileExistsError("Guard build temporary path is occupied")
+        try:
+            with temp.open("xb") as handle:
+                handle.write(patched)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp, source.stat().st_mode & 0o777)
+            os.replace(temp, out)
+        except Exception:
+            if temp.exists():
+                temp.unlink()
+            raise
+        luac = root / ".bridge-tools" / "luadec" / "lua-5.1" / "src" / "luac"
+        if luac.is_symlink() or not luac.is_file():
+            out.unlink()
+            raise ValueError("Lua 5.1 luac verifier is missing")
+        private_dir = pathlib.Path.home().resolve(strict=True) / ".bridge-tools" / "luac-runner"
+        private_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        runner = private_dir / "luac"
+        tool_hash = hashlib.sha256(luac.read_bytes()).hexdigest()
+        if runner.exists():
+            if runner.is_symlink() or not runner.is_file() or hashlib.sha256(runner.read_bytes()).hexdigest() != tool_hash:
+                out.unlink()
+                raise ValueError("Private luac runner differs from verified tool")
+        else:
+            shutil.copyfile(luac, runner)
+            os.chmod(runner, 0o700)
+        check = subprocess.run([str(runner), "-p", str(out.resolve(strict=True))], cwd=str(private_dir),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, shell=False)
+        listing = subprocess.run([str(runner), "-l", "-l", str(out.resolve(strict=True))], cwd=str(private_dir),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30, shell=False)
+        output = (listing.stdout or b"").decode("utf-8", errors="replace")
+        if check.returncode != 0 or listing.returncode != 0 or "EQ" not in output or "1 5 -9" not in output or "to 41" not in output:
+            out.unlink()
+            raise RuntimeError("Patched chunk failed Lua 5.1 parse/disassembly validation")
+        if patched[:code_offset+32] != raw[:code_offset+32] or patched[code_offset+40:] != raw[code_offset+40:]:
+            out.unlink()
+            raise RuntimeError("Guard build changed bytes outside the two intended instructions")
+        return (f"built: {rel(root,out)}\nsource_sha256: {expected_sha}\n"
+                f"patched_sha256: {hashlib.sha256(patched).hexdigest()}\n"
+                f"proto_code_offset: 0x{code_offset:x}\ninstructions_changed: 9-10\n"
+                f"new_instructions: EQ R5 K[9](nil); JMP to instruction 41\n"
+                f"byte_length_preserved: {len(patched)}\nlua51_parse: passed\n"
+                f"lua51_disassembly: passed\nall_other_bytes_unchanged: yes")
+
+    if op == "luac-callback-guard-embed" and not rest:
+        patched_path = root / ".bridge-extracted" / "Data00" / "Effects.CallbackGuard.luac"
+        if patched_path.is_symlink() or not patched_path.is_file():
+            raise ValueError("Verified patched Effects chunk is missing")
+        patched = patched_path.read_bytes()
+        if len(patched) != 56901:
+            raise ValueError("Patched Effects chunk has unexpected length")
+        patched_sha = hashlib.sha256(patched).hexdigest()
+        if patched_sha == "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c":
+            raise ValueError("Patched Effects chunk is unexpectedly identical to original")
+        target = root / ".bridge-work" / "Data00-original-unpacked" / "compiledlua.lbt"
+        if target.is_symlink() or not target.is_file() or target.stat().st_size != 4218085:
+            raise ValueError("Expected unpacked compiledlua.lbt is missing or has unexpected size")
+        offset = 0x1b5c48
+        original = target.read_bytes()
+        if len(original) != 4218085:
+            raise ValueError("Short read of compiledlua.lbt")
+        original_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+        if hashlib.sha256(original[offset:offset+56901]).hexdigest() != original_sha:
+            raise ValueError("Original Effects chunk at pinned offset does not match; no changes made")
+        backup_root = root / BACKUP_DIR
+        if backup_root.is_symlink():
+            raise ValueError("Refusing symlinked backup directory")
+        backup_root.mkdir(exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = backup_root / ("compiledlua.lbt.pre-callback-guard." + stamp + ".bak")
+        if backup.exists() or backup.is_symlink():
+            raise FileExistsError("compiledlua backup already exists")
+        shutil.copy2(target, backup)
+        updated = bytearray(original)
+        updated[offset:offset+56901] = patched
+        temp = target.with_name(target.name + ".callback-guard.tmp")
+        if temp.exists() or temp.is_symlink():
+            raise FileExistsError("compiledlua temporary path is occupied")
+        try:
+            with temp.open("xb") as handle:
+                handle.write(updated)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temp, target.stat().st_mode & 0o777)
+            os.replace(temp, target)
+        except Exception:
+            if temp.exists():
+                temp.unlink()
+            raise
+        final = target.read_bytes()
+        if (len(final) != len(original) or hashlib.sha256(final[offset:offset+56901]).hexdigest() != patched_sha
+                or final[:offset] != original[:offset] or final[offset+56901:] != original[offset+56901:]):
+            restore = target.with_name(target.name + ".callback-guard.restore")
+            if restore.exists() or restore.is_symlink():
+                raise RuntimeError("Embed verification failed; backup retained and restore path occupied")
+            shutil.copy2(backup, restore)
+            os.replace(restore, target)
+            raise RuntimeError("Embed verification failed; unpacked compiledlua.lbt restored from backup")
+        return (f"embedded: {rel(root,target)}\nbackup: {rel(root,backup)}\n"
+                f"original_effects_sha256: {original_sha}\npatched_effects_sha256: {patched_sha}\n"
+                f"offset: 0x{offset:x}\nchunk_bytes: 56901\n"
+                f"compiledlua_bytes_preserved: {len(final)}\nprefix_and_suffix_unchanged: yes\nbackup_retained: yes")
     if op == "luac-effects-list" and not rest:
         # Read-only Lua 5.1 bytecode listing for the hash-pinned Effects chunk.
         source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
