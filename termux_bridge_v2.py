@@ -716,8 +716,8 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90, shell=False)
         output = (result.stdout or b"").decode("utf-8", errors="replace")
         lines = output.splitlines()
-        terms = ("Effects.CallbackCaller", "Track.Info", "Effects.FXNoBlockAttack",
-                 "Effects.Preload", "DECOMPILER ERROR")
+        terms = ("Effects.CallbackCaller", "Track.Info", "Effects.FXBeginEffectSceneLinked",
+                 "Effects.FXNoBlockAttack", "Effects.Preload")
         excerpts = []
         used = set()
         for term in terms:
