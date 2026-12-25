@@ -110,6 +110,9 @@ backup relative-file
 luac-callback-guard-build  (builds and verifies CallbackCaller nil guard; preserves source)
 luac-callback-guard-embed  (backs up and patches verified Effects chunk in unpacked compiledlua.lbt)
 archive-writes-enable  (backs up local Bridge config, then enables archive_writes)
+luac-callback-guard-embed-direct  (patches only verified unpacked compiledlua.lbt; no backup)
+archive-writes-enable-direct  (enables local archive writes without a config backup)
+archive-replace-direct Data00.dat new-archive.dat expected_old_sha expected_new_sha  (verified direct replacement; no backup)
 lbt-patch-fixed-string relative-file offset expected_sha old_text new_text  (hash-pinned same-length patch; creates backup)
 archive-replace Data00.dat new-archive.dat expected_old_sha expected_new_sha  (backs up and atomically replaces original Data00.dat)
 pkg-install package [package ...]  (allowlisted Termux packages only)
@@ -770,6 +773,44 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                 f"byte_length_preserved: {len(patched)}\nlua51_parse: passed\n"
                 f"lua51_disassembly: passed\nall_other_bytes_unchanged: yes")
 
+    if op == "luac-callback-guard-embed-direct" and not rest:
+        # Direct, no-backup patch of the already-unpacked working archive payload.
+        patched_path = root / ".bridge-extracted" / "Data00" / "Effects.CallbackGuard.luac"
+        target = root / ".bridge-work" / "Data00-original-unpacked" / "compiledlua.lbt"
+        if patched_path.is_symlink() or not patched_path.is_file():
+            raise ValueError("Verified patched Effects chunk is missing")
+        if target.is_symlink() or not target.is_file() or target.stat().st_size != 4218085:
+            raise ValueError("Expected unpacked compiledlua.lbt is missing or has unexpected size")
+        patched = patched_path.read_bytes()
+        patched_sha = hashlib.sha256(patched).hexdigest()
+        expected_patched_sha = "2dc1b11da4de32cece84cc0041954348068d4786f2de9cd5353c88fcff1192be"
+        if len(patched) != 56901 or patched_sha != expected_patched_sha:
+            raise ValueError("Patched Effects chunk failed exact size/SHA-256 pin")
+        offset = 0x1b5c48
+        with target.open("r+b") as handle:
+            original = handle.read()
+            if len(original) != 4218085:
+                raise ValueError("Short read of compiledlua.lbt")
+            current = hashlib.sha256(original[offset:offset+56901]).hexdigest()
+            if current == patched_sha:
+                return "already_embedded: yes\ncompiledlua_sha256: " + hashlib.sha256(original).hexdigest()
+            original_effects_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
+            if current != original_effects_sha:
+                raise ValueError("Effects chunk at pinned offset is neither original nor approved patch; no changes made")
+            handle.seek(offset)
+            written = handle.write(patched)
+            handle.flush()
+            os.fsync(handle.fileno())
+            if written != len(patched):
+                raise RuntimeError("Short write while embedding CallbackGuard")
+        final = target.read_bytes()
+        if (len(final) != 4218085 or hashlib.sha256(final[offset:offset+56901]).hexdigest() != patched_sha
+                or final[:offset] != original[:offset] or final[offset+56901:] != original[offset+56901:]):
+            raise RuntimeError("Direct embed verification failed; no automatic backup/restore was created")
+        return (f"embedded_direct: {rel(root,target)}\n"
+                f"original_effects_sha256: {original_effects_sha}\npatched_effects_sha256: {patched_sha}\n"
+                f"offset: 0x{offset:x}\nchunk_bytes: 56901\ncompiledlua_bytes: {len(final)}\n"
+                "prefix_and_suffix_unchanged: yes\nbackup_created: no")
     if op == "luac-callback-guard-embed" and not rest:
         patched_path = root / ".bridge-extracted" / "Data00" / "Effects.CallbackGuard.luac"
         if patched_path.is_symlink() or not patched_path.is_file():
@@ -1351,6 +1392,18 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         lines.extend(f"offset=0x{offset:x} {encoding}: {value}" for offset, encoding, value in found[:120])
         return "\n".join(lines)
 
+    if op == "archive-writes-enable-direct" and not rest:
+        if CONFIG.is_symlink() or not CONFIG.is_file():
+            raise ValueError("Bridge config is missing or symlinked")
+        current_cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
+        if current_cfg.get("archive_writes") is True:
+            cfg["archive_writes"] = True
+            return "archive_writes already enabled"
+        current_cfg["archive_writes"] = True
+        CONFIG.write_text(json.dumps(current_cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(CONFIG, 0o600)
+        cfg["archive_writes"] = True
+        return "archive_writes enabled\nconfig_backup_created: no"
     if op == "archive-writes-enable" and not rest:
         if CONFIG.is_symlink() or not CONFIG.is_file():
             raise ValueError("Bridge config is missing or symlinked")
@@ -1444,6 +1497,43 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                 f"old: {old_text}\nnew: {new_text}\nbytes_preserved: {len(final_data)}\n"
                 f"old_sha256: {actual_sha}\nnew_sha256: {new_sha}\nbackup: {rel(root,backup)}")
 
+    if op == "archive-replace-direct" and len(rest) == 4:
+        if not cfg.get("archive_writes", False):
+            raise PermissionError("Archive writes are disabled locally; run archive-writes-enable-direct first")
+        target_arg, source_arg, expected_old_sha, expected_new_sha = rest
+        if target_arg != "Data00.dat":
+            raise ValueError("Archive replacement is restricted to the original Data00.dat")
+        target_candidate = root / target_arg
+        source_candidate = root / source_arg
+        if target_candidate.is_symlink() or source_candidate.is_symlink():
+            raise ValueError("Refusing symlinked archive paths")
+        target = safe_path(root, target_arg)
+        source = safe_path(root, source_arg)
+        if target == source or not target.is_file() or not source.is_file() or source.suffix.lower() != ".dat":
+            raise ValueError("Expected existing Data00.dat and a separate replacement .dat archive")
+        def direct_hash_file(path):
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+        if len(expected_old_sha) != 64 or len(expected_new_sha) != 64:
+            raise ValueError("Both expected SHA-256 values must be 64 hexadecimal characters")
+        old_sha = direct_hash_file(target)
+        new_sha = direct_hash_file(source)
+        if old_sha != expected_old_sha.lower():
+            raise ValueError("Original Data00.dat SHA-256 mismatch; no replacement made")
+        if new_sha != expected_new_sha.lower():
+            raise ValueError("Replacement archive SHA-256 mismatch; no replacement made")
+        old_size = target.stat().st_size
+        new_size = source.stat().st_size
+        os.replace(source, target)
+        final_sha = direct_hash_file(target)
+        if final_sha != new_sha or target.stat().st_size != new_size:
+            raise RuntimeError("Direct replacement verification failed; original was not backed up")
+        return (f"replaced_direct: {rel(root,target)}\nold_sha256: {old_sha}\n"
+                f"new_sha256: {final_sha}\nold_bytes: {old_size}\nnew_bytes: {new_size}\n"
+                "backup_created: no")
     if op == "archive-replace" and len(rest) == 4:
         if not cfg.get("archive_writes", False):
             raise PermissionError("Archive writes are disabled locally; run archive-writes-enable first")
