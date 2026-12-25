@@ -116,6 +116,7 @@ luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then ru
 luadec-effects  (decompiles only hash-pinned extracted Effects.luac in private HOME; 60-second limit; refuses overwrite)
 luadec-effects-inspect  (read-only status, hashes, signatures and bounded preview of existing private Effects files)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
+luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
 bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
     if op == "bridge-self-update" and not rest:
@@ -177,7 +178,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.6\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-loader-audit,bridge-self-update")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-patch-size-t,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -412,6 +413,85 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         return (f"installed: {dest}\nbackup: {backup}\nsize: {size}\n"
                 f"sha256: {source_hash}\noriginal_private_backup_sha256: "
                 f"{hashlib.sha256(backup.read_bytes()).hexdigest()}")
+
+    if op == "luadec-full-audit" and not rest:
+        # Comprehensive read-only audit. Never executes or modifies project files.
+        import re
+        relpaths = [
+            ".bridge-tools/luadec/luadec/Makefile",
+            ".bridge-tools/luadec/luadec/lundump-5.1.c",
+            ".bridge-tools/luadec/luadec/lundump-5.1.o",
+            ".bridge-tools/luadec/luadec/luadec",
+            ".bridge-tools/luadec/lua-5.1/src/Makefile",
+            ".bridge-tools/luadec/lua-5.1/src/lundump.c",
+            ".bridge-tools/luadec/lua-5.1/src/lundump.o",
+            ".bridge-tools/luadec/lua-5.1/src/liblua.a",
+        ]
+        reports = ["=== LuaDec comprehensive read-only audit ==="]
+        loaded = {}
+        for relpath in relpaths:
+            p = safe_path(root, relpath, must_exist=False)
+            if p.is_symlink():
+                reports.append(f"{relpath}: SYMLINK REFUSED")
+                continue
+            if not p.exists():
+                reports.append(f"{relpath}: MISSING")
+                continue
+            if not p.is_file():
+                reports.append(f"{relpath}: NOT A REGULAR FILE")
+                continue
+            st = p.stat()
+            data = p.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            loaded[relpath] = (p, data, st)
+            reports.append(f"{relpath}: size={len(data)} sha256={digest} mtime_ns={st.st_mtime_ns}")
+            if relpath.endswith("Makefile"):
+                lines = data.decode("utf-8", errors="replace").splitlines()
+                hits = [(i, line) for i, line in enumerate(lines)
+                        if re.search(r"lundump|liblua|CORE_O|LUA|LUAVER|\.a|\.o|^\s*(CC|AR|CFLAGS|LDFLAGS|LOADLIB)", line, re.I)]
+                reports.append("--- relevant Makefile lines ---")
+                reports.extend(f"{i+1}: {line[:260]}" for i, line in hits[:100])
+            elif relpath.endswith(".c"):
+                lines = data.decode("utf-8", errors="replace").splitlines()
+                hits = [i for i, line in enumerate(lines)
+                        if re.search(r"LoadHeader|LoadString|size_t_size|bad header|memcmp\s*\(|LoadVar\s*\(", line)]
+                reports.append("--- loader source contexts ---")
+                shown = set()
+                for i in hits[:18]:
+                    lo, hi = max(0, i-3), min(len(lines), i+5)
+                    for j in range(lo, hi):
+                        if j not in shown:
+                            reports.append(f"{j+1}: {lines[j][:260]}")
+                            shown.add(j)
+                    reports.append("---")
+        pairs = [
+            (".bridge-tools/luadec/luadec/lundump-5.1.c", ".bridge-tools/luadec/luadec/lundump-5.1.o"),
+            (".bridge-tools/luadec/lua-5.1/src/lundump.c", ".bridge-tools/luadec/lua-5.1/src/lundump.o"),
+            (".bridge-tools/luadec/lua-5.1/src/lundump.o", ".bridge-tools/luadec/lua-5.1/src/liblua.a"),
+        ]
+        reports.append("=== build chronology checks (timestamps are not proof of linkage) ===")
+        for src, obj in pairs:
+            if src in loaded and obj in loaded:
+                a, b = loaded[src][2].st_mtime_ns, loaded[obj][2].st_mtime_ns
+                reports.append(f"{src} -> {obj}: object_is_newer_or_same={b >= a}")
+            else:
+                reports.append(f"{src} -> {obj}: cannot compare (missing)")
+        home = pathlib.Path.home().resolve(strict=True)
+        private = home / ".bridge-tools" / "luadec" / "luadec"
+        built = root / ".bridge-tools" / "luadec" / "luadec" / "luadec"
+        reports.append("=== executable comparison ===")
+        for label, p in (("project executable", built), ("private HOME executable", private)):
+            if p.is_symlink():
+                reports.append(f"{label}: SYMLINK REFUSED")
+            elif p.is_file():
+                raw = p.read_bytes()
+                reports.append(f"{label}: size={len(raw)} sha256={hashlib.sha256(raw).hexdigest()} ELF={raw.startswith(bytes([0x7f])+b'ELF')}")
+            else:
+                reports.append(f"{label}: MISSING")
+        reports.append("=== interpretation ===")
+        reports.append("Makefile/source/object evidence narrows the build path but cannot alone prove which object was linked into an existing ELF.")
+        reports.append("Read-only: no files created, modified, or deleted.")
+        return "\n".join(reports)[:MAX_OUTPUT]
 
     if op == "luadec-loader-audit" and not rest:
         # Read-only audit of the exact loader source, compiled objects and executable copies.
