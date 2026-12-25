@@ -109,7 +109,7 @@ backup relative-file
 pkg-install package [package ...]  (allowlisted Termux packages only)
 git-clone owner/repo relative-destination  (allowlisted public repositories only)
 make relative-build-directory [linux|LUAVER=5.1]  (only inside .bridge-tools/luadec)
-luadec-test  (runs only .bridge-tools/luadec/luadec/luadec -h; 15-second limit)
+luadec-home-test  (copies the fixed LuaDec ELF into private Termux HOME, then runs only -h; refuses overwrite; 15-second limit)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
     if op == "bridge-info" and not rest:
         import sys
@@ -117,7 +117,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.5\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-test")
+                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luadec-home-test")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -145,27 +145,45 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
                                "https://github.com/" + repository + ".git", str(dest)],
                               root, timeout=INSTALL_TIMEOUT)
         return f"exit_code: {rc}\\nrepository: {repository}\\ndestination: {rel(root,dest)}\\n{out}"
-    if op == "luadec-test" and not rest:
-        # Run one fixed, locally built executable with one fixed harmless argument.
-        # No caller-supplied path, flags, input file, or arbitrary executable.
-        candidate_path = root / BUILD_ROOT / "luadec" / "luadec" / "luadec"
-        expected_parent = (root / BUILD_ROOT / "luadec" / "luadec").resolve(strict=True)
-        if candidate_path.is_symlink() or candidate_path.parent.resolve(strict=True) != expected_parent:
-            raise ValueError("LuaDec test target is not the expected regular file")
-        candidate = candidate_path.resolve(strict=True)
-        if not candidate.is_file():
-            raise ValueError("LuaDec test target is not a regular file")
-        size = candidate.stat().st_size
+    if op == "luadec-home-test" and not rest:
+        # Copy only the fixed ELF built by this bridge into Termux's private HOME.
+        # Never accepts a caller-supplied path or arguments; refuses any overwrite.
+        source_path = root / BUILD_ROOT / "luadec" / "luadec" / "luadec"
+        source_parent = (root / BUILD_ROOT / "luadec" / "luadec").resolve(strict=True)
+        if source_path.is_symlink() or source_path.parent.resolve(strict=True) != source_parent:
+            raise ValueError("LuaDec source is not the expected regular file")
+        source = source_path.resolve(strict=True)
+        if not source.is_file():
+            raise ValueError("LuaDec source is not a regular file")
+        size = source.stat().st_size
         if size < 4 or size > 5 * 1024 * 1024:
-            raise ValueError("LuaDec executable size is outside the 4-byte..5-MiB test limit")
-        with candidate.open("rb") as handle:
+            raise ValueError("LuaDec executable size is outside the 4-byte..5-MiB limit")
+        with source.open("rb") as handle:
             if handle.read(4) != b"\x7fELF":
-                raise ValueError("LuaDec test target is not an ELF executable")
+                raise ValueError("LuaDec source is not an ELF executable")
+        home = pathlib.Path.home().resolve(strict=True)
+        private_root = home / ".bridge-tools"
+        private_dir = private_root / "luadec"
+        if private_root.is_symlink() or private_dir.is_symlink():
+            raise ValueError("Refusing symlinked private tool directory")
+        private_root.mkdir(mode=0o700, exist_ok=True)
+        private_dir.mkdir(mode=0o700, exist_ok=True)
+        dest = private_dir / "luadec"
+        if dest.exists() or dest.is_symlink():
+            raise FileExistsError("Private LuaDec destination already exists; refusing overwrite")
+        shutil.copyfile(source, dest)
+        os.chmod(dest, 0o700)
+        copied_size = dest.stat().st_size
+        source_hash = hashlib.sha256(source.read_bytes()).digest()
+        copied_hash = hashlib.sha256(dest.read_bytes()).digest()
+        if copied_size != size or copied_hash != source_hash:
+            raise RuntimeError("Private LuaDec copy verification failed")
         try:
-            rc, out = run_process([str(candidate), "-h"], candidate.parent, timeout=15)
+            rc, out = run_process([str(dest), "-h"], private_dir, timeout=15)
         except subprocess.TimeoutExpired:
             raise RuntimeError("LuaDec -h exceeded the 15-second test limit")
-        return f"exit_code: {rc}\\nexecutable: {rel(root,candidate)}\\nsize: {size}\\n{out}"
+        return (f"exit_code: {rc}\\nsource: {rel(root,source)}\\n"
+                f"private_executable: {dest}\\nsize: {copied_size}\\n{out}")
 
     if op == "make" and len(rest) >= 1:
         build_dir = safe_path(root, rest[0])
