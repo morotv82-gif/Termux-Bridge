@@ -79,6 +79,137 @@ def run_process(argv, cwd, timeout=PROCESS_TIMEOUT):
     output = result.stdout or ""
     return result.returncode, output[-MAX_OUTPUT:]
 
+
+MAX_STORAGE_LIST = 500
+MAX_STORAGE_TEXT = 512 * 1024
+MAX_STORAGE_TRANSFER = 20 * 1024 * 1024 * 1024
+
+def storage_roots(cfg):
+    roots = {}
+    shared = pathlib.Path.home() / "storage" / "shared"
+    try:
+        shared = shared.resolve(strict=True)
+        if shared.is_dir():
+            roots["shared"] = shared
+    except (OSError, RuntimeError):
+        pass
+    extras = cfg.get("extra_storage_roots", {})
+    if isinstance(extras, dict):
+        for alias, raw in extras.items():
+            if not isinstance(alias, str) or not alias.isidentifier() or alias == "shared":
+                continue
+            if not isinstance(raw, str) or not raw:
+                continue
+            try:
+                candidate = pathlib.Path(os.path.expanduser(raw)).resolve(strict=True)
+                if candidate.is_dir():
+                    roots[alias] = candidate
+            except (OSError, RuntimeError):
+                continue
+    return roots
+
+def scoped_storage_path(cfg, raw, must_exist=True):
+    if ":" not in raw:
+        raise ValueError("Use alias:/relative/path, e.g. shared:/Download")
+    alias, relpath = raw.split(":", 1)
+    roots = storage_roots(cfg)
+    if alias not in roots:
+        raise ValueError("Storage alias unavailable; check Android storage permission and local extra_storage_roots")
+    relpath = relpath.lstrip("/")
+    if "\x00" in relpath:
+        raise ValueError("Invalid path")
+    rel = pathlib.PurePosixPath(relpath or ".")
+    if rel.is_absolute() or any(part in (".", "..") for part in rel.parts):
+        raise ValueError("Traversal segments are not allowed")
+    base = roots[alias]
+    candidate = base.joinpath(*rel.parts)
+    cursor = base
+    for part in rel.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError("Symlink paths are not allowed")
+    if must_exist:
+        target = candidate.resolve(strict=True)
+    else:
+        parent = candidate.parent.resolve(strict=True)
+        target = parent / candidate.name
+    if target != base and base not in target.parents:
+        raise ValueError("Path escapes authorized storage root")
+    return alias, base, target
+
+def storage_hash(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def storage_copy_or_move(cfg, source_arg, dest_arg, move=False):
+    _, _, source = scoped_storage_path(cfg, source_arg, True)
+    _, _, dest = scoped_storage_path(cfg, dest_arg, False)
+    if not source.is_file() or source.is_symlink():
+        raise ValueError("Source must be a regular, non-symlink file")
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError("Destination exists; refusing overwrite")
+    if source == dest:
+        raise ValueError("Source and destination are identical")
+    size = source.stat().st_size
+    if size > MAX_STORAGE_TRANSFER:
+        raise ValueError("File exceeds 20 GiB transfer limit")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    copied = 0
+    try:
+        with source.open("rb") as src, dest.open("xb") as out:
+            for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                out.write(chunk)
+                digest.update(chunk)
+                copied += len(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        shutil.copystat(source, dest, follow_symlinks=False)
+        source_hash = digest.hexdigest()
+        if copied != size or storage_hash(dest) != source_hash:
+            raise RuntimeError("Destination verification failed")
+        if move:
+            source.unlink()
+        return (f"{'moved' if move else 'copied'}: {dest_arg}\nbytes: {copied}\n"
+                f"sha256: {source_hash}\nsource_removed: {'yes' if move else 'no'}\nverified: yes")
+    except Exception:
+        if dest.exists() and not dest.is_symlink():
+            dest.unlink()
+        raise
+
+def storage_list(cfg, path_arg):
+    _, _, target = scoped_storage_path(cfg, path_arg, True)
+    if target.is_file():
+        return f"file | {target.stat().st_size} bytes | {path_arg}"
+    rows = []
+    with os.scandir(target) as entries:
+        for entry in entries:
+            if entry.is_symlink():
+                kind, size = "symlink (not followed)", "-"
+            elif entry.is_dir(follow_symlinks=False):
+                kind, size = "dir", "-"
+            elif entry.is_file(follow_symlinks=False):
+                kind, size = "file", str(entry.stat(follow_symlinks=False).st_size)
+            else:
+                kind, size = "other", "-"
+            rows.append((entry.name.casefold(), f"{kind:22} {size:>14}  {entry.name}"))
+            if len(rows) > MAX_STORAGE_LIST:
+                raise ValueError("More than 500 entries; narrow the path")
+    rows.sort(key=lambda x: x[0])
+    return "\n".join(row for _, row in rows) or "(empty directory)"
+
+def storage_read(cfg, path_arg):
+    _, _, target = scoped_storage_path(cfg, path_arg, True)
+    if not target.is_file() or target.stat().st_size > MAX_STORAGE_TEXT:
+        raise ValueError("Text read supports regular files up to 512 KiB")
+    data = target.read_bytes()
+    if b"\x00" in data[:4096]:
+        raise ValueError("Binary file; use storage-hash or storage-stat")
+    return data.decode("utf-8", errors="replace")
+
 def execute(command, root, cfg):
     try:
         args = shlex.split(command)
@@ -96,6 +227,13 @@ ls [relative-path]
 stat relative-path
 file relative-path
 sha256sum relative-file
+storage-roots
+storage-ls shared:/path
+storage-stat shared:/path
+storage-read shared:/text-file
+storage-hash shared:/file
+storage-copy shared:/source shared:/destination
+storage-move shared:/source shared:/destination
 mercury-version
 mercury-scan relative-archive.dat
 mercury-extract-name relative-archive.dat exact-basename.lbt
@@ -130,6 +268,29 @@ luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 l
 luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
 bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
+    if op == "storage-roots" and not rest:
+        roots = storage_roots(cfg)
+        if not roots:
+            return "No shared storage available. Grant Termux storage permission and run termux-setup-storage."
+        return "\n".join(f"{name}: available (path hidden)" for name in sorted(roots))
+    if op == "storage-ls" and len(rest) == 1:
+        return storage_list(cfg, rest[0])
+    if op == "storage-stat" and len(rest) == 1:
+        alias, _, p = scoped_storage_path(cfg, rest[0], True)
+        st = p.stat()
+        return f"root: {alias}\ntype: {'directory' if p.is_dir() else 'file'}\nsize: {st.st_size} bytes\nmodified_utc: {datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()}"
+    if op == "storage-read" and len(rest) == 1:
+        return storage_read(cfg, rest[0])
+    if op == "storage-hash" and len(rest) == 1:
+        _, _, p = scoped_storage_path(cfg, rest[0], True)
+        if not p.is_file():
+            raise ValueError("storage-hash requires a file")
+        return f"{storage_hash(p)}  {rest[0]}"
+    if op == "storage-copy" and len(rest) == 2:
+        return storage_copy_or_move(cfg, rest[0], rest[1], False)
+    if op == "storage-move" and len(rest) == 2:
+        return storage_copy_or_move(cfg, rest[0], rest[1], True)
+
     if op == "bridge-self-update" and not rest:
         # Fixed-source self-update only: no caller-supplied URL, path, branch or code.
         # Fetch the default-branch bridge file through GitHub's Contents API.
@@ -187,7 +348,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         import sys
         script = pathlib.Path(__file__).resolve()
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        return (f"Termux Bridge v2.7\\nscript: {script.name}\\n"
+        return (f"Termux Bridge v2.8\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
                 "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luac-callback-guard-build,luac-callback-guard-embed,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
