@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/github-upload-v1
+      - feature/github-upload-batch-v1
   pull_request:
     branches:
       - main
