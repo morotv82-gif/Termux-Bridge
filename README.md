@@ -20,8 +20,11 @@ Options are restricted, file reads have size limits, and resolved paths must rem
 4. Create ~/.termux-bridge-github.json locally with:
    {"token":"YOUR_TOKEN","root":"~/storage/shared/Download/CastlevaniaLoS"}
 5. Run:
-   chmod 600 ~/.termux-bridge-github.json
+```bash
+chmod 600 ~/.termux-bridge-github.json
    python ~/storage/downloads/termux_bridge.py
+```
+
 
 Keep Termux running. Android battery optimization may stop background work.
 
