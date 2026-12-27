@@ -62,3 +62,19 @@ Text reads are limited to 512 KiB. Directory listings are limited to 500 entries
 Run `termux-setup-storage` in Termux and accept Android's storage permission prompt. This is an interactive Android permission step and cannot safely be granted remotely by a GitHub issue. Restart the bridge after updating its script.
 
 The GitHub issue queue is public: do not use it to read or transfer private/sensitive documents. Use it only for files you are comfortable exposing through public issue comments.
+
+## v2.9 — guarded upload to Mor-hub
+
+The `github-upload` command creates a **new file only** in the fixed destination repository `morotv82-gif/Mor-hub`. It refuses to overwrite an existing path and accepts regular files up to 10 MiB. The source is read from the configured Termux shared-storage namespace; file bytes are sent directly from the phone to GitHub and are never placed in an issue comment.
+
+Example:
+
+```text
+github-upload shared:/Download/example.zip uploads/example.zip
+```
+
+### Required local credential
+
+Add a separate fine-grained GitHub token to `~/.termux-bridge-github.json` as `morhub_token`. Scope it to **Mor-hub only**, with **Contents: Read and write** and Metadata: Read-only. Keep the token on the phone; never put it in an issue, command, commit, or chat. The existing `token` remains limited to Termux-Bridge Issues and is not reused for file uploads.
+
+The command reports only the destination path, byte count, SHA-256, and GitHub commit SHA. Since Mor-hub is public, every uploaded file becomes publicly accessible. Do not upload private or sensitive files.
