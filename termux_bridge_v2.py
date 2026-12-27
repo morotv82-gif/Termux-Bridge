@@ -228,7 +228,7 @@ def github_upload(cfg, source_arg, remote_path, branch=None):
     parts = remote_path.split("/")
     if not remote_path or remote_path.startswith("/") or any(p in ("", ".", "..") for p in parts) or "\\" in remote_path or "\x00" in remote_path:
         raise ValueError("Remote path must be a clean repository-relative path")
-    if branch is not None and (not branch or branch.startswith("-") or any(c in branch for c in ("..", "~", "^", ":", "?", "*", "[", "\\\\"))):
+    if branch is not None and (not branch or branch.startswith("-") or any(c in branch for c in ("..", "~", "^", ":", "?", "*", "[", "\\"))):
         raise ValueError("Invalid branch name")
     encoded_path = "/".join(quote(part, safe="") for part in parts)
     endpoint = API + "/repos/" + UPLOAD_REPOSITORY + "/contents/" + encoded_path
