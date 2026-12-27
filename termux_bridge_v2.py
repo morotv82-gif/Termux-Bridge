@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Termux Bridge v2.6 — bounded remote task runner with verified self-update.
+Termux Bridge v2.7 — bounded remote task runner with verified self-update.
 This is NOT an unrestricted shell. It accepts a small command grammar and
 runs only explicitly supported tools with argument lists (never shell=True).
 """
@@ -680,32 +680,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         if len(hits) != 1:
             raise ValueError("Expected exactly one CallbackCaller proto; found " + str(len(hits)))
         n = hits[0]
-        return "\\n".join(lines[max(0,n-2):min(len(lines),n+55)])
-    if op == "luac-callback-list" and not rest:
-        source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
-        expected_sha = "826f625aee8dc32689bd91689fc6f869fb973cf413b4ac78547fd482c698af5c"
-        raw = source.read_bytes()
-        if len(raw) != 56901 or hashlib.sha256(raw).hexdigest() != expected_sha:
-            raise ValueError("Effects.luac failed pinned verification")
-        luac = root / ".bridge-tools" / "luadec" / "lua-5.1" / "src" / "luac"
-        home = pathlib.Path.home().resolve(strict=True)
-        private_dir = home / ".bridge-tools" / "luac-runner"
-        private_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        runner = private_dir / "luac"
-        if not runner.exists():
-            shutil.copyfile(luac, runner)
-        os.chmod(runner, 0o700)
-        result = subprocess.run([str(runner), "-l", "-l", str(source.resolve(strict=True))],
-            cwd=str(private_dir), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, timeout=45, shell=False)
-        lines = (result.stdout or b"").decode("utf-8", errors="replace").splitlines()
-        marker = "function <Scripts/FX/Effects.lua:933,942>"
-        hits = [n for n,line in enumerate(lines) if marker in line]
-        if len(hits) != 1:
-            raise ValueError("Expected exactly one CallbackCaller proto; found " + str(len(hits)))
-        n = hits[0]
-        excerpt = lines[max(0,n-2):min(len(lines),n+55)]
-        return "\\n".join(excerpt)
+        return "\n".join(lines[max(0,n-2):min(len(lines),n+55)])
 
     if op == "luac-callback-guard-build" and not rest:
         source = root / ".bridge-extracted" / "Data00" / "Effects.luac"
@@ -1817,5 +1792,5 @@ def main():
             print("Polling error:", type(exc).__name__, str(exc), flush=True)
         time.sleep(POLL_SECONDS)
 
-if (name := "__main__") == "__main__":
+if __name__ == "__main__":
     main()
