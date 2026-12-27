@@ -24,7 +24,7 @@ STATE = pathlib.Path.home() / ".termux-bridge-agent-state.json"
 MAX_STEPS = 18
 MAX_FILE_BYTES = 180_000
 MAX_RESULT_CHARS = 12_000
-MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.3-astra")
+MODEL = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini")
 
 DEVELOPER = """أنت وكيل تشخيص تقني يعمل على ملفات مشروع محلي.
 مهمتك تحليل الطلب والأدلة، ثم استخدام أدوات القراءة المحدودة فقط.
@@ -38,7 +38,7 @@ DEVELOPER = """أنت وكيل تشخيص تقني يعمل على ملفات م
 """
 
 def http_json(url, token, method="GET", payload=None, timeout=45):
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Termux-Bridge-Agent"}
+    headers = {"Accept": "application/vnd.github+json" if url.startswith(GH_API) else "application/json", "User-Agent": "Termux-Bridge-Agent"}
     if token:
         headers["Authorization"] = "Bearer " + token
     data = json.dumps(payload).encode() if payload is not None else None
@@ -192,7 +192,7 @@ def main():
     os.chmod(CONFIG, 0o600)
     state = json.loads(STATE.read_text()) if STATE.exists() else {"processed":[]}
     processed = set(state.get("processed", []))
-    print("Termux autonomous read-only agent — root:", root, flush=True)
+    print("Termux autonomous read-only agent — root ready (path hidden)", flush=True)
     while True:
         try:
             issues = http_json(GH_API + "/repos/" + REPO + "/issues?state=open&per_page=100", gh_token)

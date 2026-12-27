@@ -79,6 +79,7 @@ def cmd_ls(root, args):
         raise ValueError("خيار أو صيغة ls غير مسموحة")
     show_all = any("a" in opt for opt in options)
     long_format = any("l" in opt for opt in options)
+    human_size = any("h" in opt for opt in options)
     target = safe_path(root, paths[0] if paths else ".")
     entries = [target] if target.is_file() else sorted(target.iterdir(), key=lambda p: p.name.casefold())
     lines = []
@@ -89,7 +90,16 @@ def cmd_ls(root, args):
         if long_format:
             st = item.lstat()
             kind = "d" if item.is_dir() else ("l" if item.is_symlink() else "-")
-            lines.append(f"{kind} {st.st_size:>12} {name}")
+            if human_size:
+                value = float(st.st_size)
+                for unit in ("B", "K", "M", "G", "T"):
+                    if value < 1024 or unit == "T":
+                        size_str = f"{int(value)}{unit}" if unit == "B" else f"{value:.1f}{unit}"
+                        break
+                    value /= 1024
+            else:
+                size_str = str(st.st_size)
+            lines.append(f"{kind} {size_str:>12} {name}")
         else:
             lines.append(name)
     return "\n".join(lines) if lines else "(المجلد فارغ أو ما بيه عناصر ظاهرة)"
@@ -293,7 +303,7 @@ def main():
                         result = "ERROR: " + str(exc)
                     except Exception:
                         result = "ERROR: تعذر تنفيذ الفحص؛ تفاصيل النظام مخفية."
-                comment = "### Termux Bridge result\n\n" + chr(96)*3 + "text\n" + result[:MAX_OUTPUT] + "\n" + chr(96)*3
+                comment = "### Termux Bridge result\n\n" + chr(96)*3 + "text\n" + result[-MAX_OUTPUT:] + "\n" + chr(96)*3
                 request(API + "/repos/" + REPO + "/issues/" + str(number) + "/comments", token, "POST", {"body": comment})
                 request(API + "/repos/" + REPO + "/issues/" + str(number), token, "PATCH", {"state": "closed"})
                 processed.add(number)
