@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Termux Bridge v2.9 — scoped storage and verified GitHub upload.
+Termux Bridge v2.10 — scoped storage and batched GitHub upload.
 This is NOT an unrestricted shell. It accepts a small command grammar and
 runs only explicitly supported tools with argument lists (never shell=True).
 """
@@ -261,6 +261,136 @@ def github_upload(cfg, source_arg, remote_path, branch=None):
             f"sha256: {hashlib.sha256(raw).hexdigest()}\n"
             f"commit: {commit['sha']}\nverified: GitHub confirmed file creation")
 
+
+MAX_GITHUB_BATCH_FILES = 15
+MAX_GITHUB_BATCH_BYTES = 100 * 1024 * 1024
+
+def github_upload_tree(cfg, source_arg, remote_prefix, branch=None):
+    token = str(cfg.get("morhub_token") or "").strip()
+    if not token:
+        raise ValueError("Local config is missing morhub_token")
+    _, _, source_root = scoped_storage_path(cfg, source_arg, True)
+    if source_root.is_symlink() or not source_root.is_dir():
+        raise ValueError("Upload source must be a regular directory, not a symlink")
+    parts = remote_prefix.split("/")
+    if (not remote_prefix or remote_prefix.startswith("/")
+            or any(p in ("", ".", "..") for p in parts)
+            or "\\" in remote_prefix or "\x00" in remote_prefix):
+        raise ValueError("Remote prefix must be a clean repository-relative directory")
+    if branch is not None and (not branch or branch.startswith("-")
+            or any(c in branch for c in ("..", "~", "^", ":", "?", "*", "[", "\\"))):
+        raise ValueError("Invalid branch name")
+
+    files = []
+    stack = [(source_root, "")]
+    while stack:
+        directory, relative_dir = stack.pop()
+        with os.scandir(directory) as entries:
+            ordered = sorted(entries, key=lambda e: e.name.casefold(), reverse=True)
+        for entry in ordered:
+            relative = (relative_dir + "/" + entry.name).lstrip("/")
+            if entry.is_symlink():
+                raise ValueError("Symlink found inside source tree; refusing recursive upload: " + relative)
+            if entry.is_dir(follow_symlinks=False):
+                stack.append((pathlib.Path(entry.path), relative))
+            elif entry.is_file(follow_symlinks=False):
+                size = entry.stat(follow_symlinks=False).st_size
+                if size > MAX_GITHUB_UPLOAD:
+                    raise ValueError("File exceeds 10 MiB Contents API limit: " + relative)
+                files.append((relative, pathlib.Path(entry.path), size))
+            else:
+                raise ValueError("Special filesystem entry is not uploadable: " + relative)
+            if len(files) > 5000:
+                raise ValueError("Source tree exceeds 5000 files; narrow the upload directory")
+    files.sort(key=lambda item: item[0].casefold())
+
+    state_key = hashlib.sha256(
+        (str(source_root) + "\0" + remote_prefix + "\0" + (branch or "default")).encode("utf-8")
+    ).hexdigest()
+    state_path = pathlib.Path.home() / ".termux-bridge-upload-progress.json"
+    if state_path.is_symlink():
+        raise ValueError("Refusing symlinked upload progress file")
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    except (OSError, ValueError):
+        raise RuntimeError("Upload progress state is unreadable; refusing to restart or overwrite")
+    completed = set(state.get(state_key, []))
+    uploaded, existing, uploaded_bytes, failures = [], [], 0, []
+    for relative, local_path, size in files:
+        if relative in completed:
+            continue
+        if len(uploaded) >= MAX_GITHUB_BATCH_FILES:
+            break
+        if uploaded_bytes + size > MAX_GITHUB_BATCH_BYTES and uploaded:
+            break
+        remote_path = remote_prefix.rstrip("/") + "/" + relative
+        encoded_path = "/".join(quote(part, safe="") for part in remote_path.split("/"))
+        endpoint = API + "/repos/" + UPLOAD_REPOSITORY + "/contents/" + encoded_path
+        if branch:
+            endpoint += "?ref=" + quote(branch, safe="")
+        try:
+            try:
+                found = request(endpoint, token)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+            else:
+                if found.get("type") == "file":
+                    existing.append(relative)
+                    completed.add(relative)
+                    continue
+                raise ValueError("Remote path exists but is not a file: " + remote_path)
+
+            before = local_path.stat()
+            if not local_path.is_file() or local_path.is_symlink() or before.st_size != size:
+                raise RuntimeError("Source changed during upload; stopped at " + relative)
+            raw = local_path.read_bytes()
+            if len(raw) != size:
+                raise RuntimeError("Source size changed while reading; stopped at " + relative)
+            payload = {
+                "message": "Upload " + remote_path + " via Termux Bridge",
+                "content": base64.b64encode(raw).decode("ascii")
+            }
+            if branch:
+                payload["branch"] = branch
+            result = request(endpoint, token, "PUT", payload)
+            content = result.get("content") or {}
+            commit = result.get("commit") or {}
+            if content.get("path") != remote_path or not content.get("sha") or not commit.get("sha"):
+                raise RuntimeError("GitHub did not confirm creation of " + remote_path)
+            uploaded.append(relative)
+            uploaded_bytes += size
+            completed.add(relative)
+        except Exception as exc:
+            failures.append(relative + ": " + type(exc).__name__ + ": " + str(exc)[:180])
+            break
+
+    state[state_key] = sorted(completed)
+    temporary = state_path.with_name(state_path.name + ".tmp")
+    if temporary.exists() or temporary.is_symlink():
+        raise FileExistsError("Upload progress temporary file already exists")
+    temporary.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, state_path)
+    remaining = max(0, len(files) - len(completed))
+    lines = [
+        "repository: " + UPLOAD_REPOSITORY,
+        "source_files: " + str(len(files)),
+        "uploaded_this_batch: " + str(len(uploaded)),
+        "already_present_this_batch: " + str(len(existing)),
+        "uploaded_bytes_this_batch: " + str(uploaded_bytes),
+        "completed_total: " + str(len(completed)),
+        "remaining: " + str(remaining),
+        "progress_state: saved locally; rerun the same command for the next batch"
+    ]
+    if uploaded:
+        lines.append("uploaded_paths:\n" + "\n".join(uploaded))
+    if existing:
+        lines.append("remote_existing_paths:\n" + "\n".join(existing))
+    if failures:
+        lines.append("stopped_on_error:\n" + "\n".join(failures))
+    return "\n".join(lines)
+
 def execute(command, root, cfg):
     try:
         args = shlex.split(command)
@@ -285,7 +415,8 @@ storage-read shared:/text-file
 storage-hash shared:/file
 storage-copy shared:/source shared:/destination
 storage-move shared:/source shared:/destination
-github-upload shared:/source remote/path [branch]  (creates a new file in Mor-hub; refuses overwrite)
+github-upload shared:/source remote/path [branch]  (single new file in Mor-hub; refuses overwrite)
+github-upload-tree shared:/directory remote/prefix [branch]  (recursive batches; skips existing files; never overwrites)
 mercury-version
 mercury-scan relative-archive.dat
 mercury-extract-name relative-archive.dat exact-basename.lbt
@@ -344,6 +475,8 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         return storage_copy_or_move(cfg, rest[0], rest[1], True)
     if op == "github-upload" and len(rest) in (2, 3):
         return github_upload(cfg, rest[0], rest[1], rest[2] if len(rest) == 3 else None)
+    if op == "github-upload-tree" and len(rest) in (2, 3):
+        return github_upload_tree(cfg, rest[0], rest[1], rest[2] if len(rest) == 3 else None)
 
     if op == "bridge-self-update" and not rest:
         # Fixed-source self-update only: no caller-supplied URL, path, branch or code.
@@ -402,9 +535,9 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         import sys
         script = pathlib.Path(__file__).resolve()
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        return (f"Termux Bridge v2.9\\nscript: {script.name}\\n"
+        return (f"Termux Bridge v2.10\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: shared-storage-list,shared-storage-copy,shared-storage-move,github-upload,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luac-callback-guard-build,luac-callback-guard-embed,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
+                "features: shared-storage-list,shared-storage-copy,shared-storage-move,github-upload,github-upload-tree,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luac-callback-guard-build,luac-callback-guard-embed,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
