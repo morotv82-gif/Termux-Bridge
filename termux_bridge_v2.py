@@ -2128,7 +2128,24 @@ def main():
     marker = "```command\n"
     while True:
         try:
-            issues = request(API + "/repos/" + REPO + "/issues?state=open&per_page=100", token)
+            # GitHub's Issues API returns newest-first by default. Fetch every
+            # page, then execute owned [TERMUX] issues in ascending issue-number
+            # order so queued commands run oldest-first.
+            issues = []
+            for page in range(1, 101):
+                batch = request(
+                    API + "/repos/" + REPO
+                    + "/issues?state=open&per_page=100&page=" + str(page),
+                    token
+                )
+                issues.extend(batch)
+                if len(batch) < 100:
+                    break
+            else:
+                raise RuntimeError(
+                    "More than 10000 open issues; refusing unordered partial queue"
+                )
+            issues.sort(key=lambda item: int(item.get("number", 0)))
             for issue in issues:
                 if "pull_request" in issue:
                     continue
