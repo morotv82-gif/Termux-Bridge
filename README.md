@@ -78,3 +78,8 @@ github-upload shared:/Download/example.zip uploads/example.zip
 Add a separate fine-grained GitHub token to `~/.termux-bridge-github.json` as `morhub_token`. Scope it to **Mor-hub only**, with **Contents: Read and write** and Metadata: Read-only. Keep the token on the phone; never put it in an issue, command, commit, or chat. The existing `token` remains limited to Termux-Bridge Issues and is not reused for file uploads.
 
 The command reports only the destination path, byte count, SHA-256, and GitHub commit SHA. Since Mor-hub is public, every uploaded file becomes publicly accessible. Do not upload private or sensitive files.
+
+
+## v2.10 — recursive batched upload to Mor-hub
+
+Use `github-upload-tree shared:/local/folder WinlatorMali-bionic-mali-1.2` to upload a directory tree while preserving relative paths. The command uploads at most 15 new files or 100 MiB per run, skips files already present remotely, refuses overwrites, rejects symlinks and special files, and refuses individual files over 10 MiB. It saves progress locally with permissions restricted to the Termux user; rerun the exact command to continue the next batch. File contents go directly from the phone to GitHub and are never posted in public issue comments. The fixed destination remains `morotv82-gif/Mor-hub`.
