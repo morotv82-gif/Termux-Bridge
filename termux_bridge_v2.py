@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Termux Bridge v2.6 — bounded remote task runner with verified self-update.
+Termux Bridge v2.9 — scoped storage and verified GitHub upload.
 This is NOT an unrestricted shell. It accepts a small command grammar and
 runs only explicitly supported tools with argument lists (never shell=True).
 """
@@ -16,6 +16,7 @@ import time
 import zlib
 import urllib.request
 import urllib.error
+from urllib.parse import quote
 from datetime import datetime, timezone
 
 REPO = "morotv82-gif/Termux-Bridge"
@@ -83,6 +84,8 @@ def run_process(argv, cwd, timeout=PROCESS_TIMEOUT):
 MAX_STORAGE_LIST = 500
 MAX_STORAGE_TEXT = 512 * 1024
 MAX_STORAGE_TRANSFER = 20 * 1024 * 1024 * 1024
+MAX_GITHUB_UPLOAD = 10 * 1024 * 1024
+UPLOAD_REPOSITORY = "morotv82-gif/Mor-hub"
 
 def storage_roots(cfg):
     roots = {}
@@ -210,6 +213,54 @@ def storage_read(cfg, path_arg):
         raise ValueError("Binary file; use storage-hash or storage-stat")
     return data.decode("utf-8", errors="replace")
 
+def github_upload(cfg, source_arg, remote_path, branch=None):
+    # The destination repository is intentionally fixed to Mor-hub.
+    # A separate fine-grained token is kept only in the local Termux config.
+    token = str(cfg.get("morhub_token") or "").strip()
+    if not token:
+        raise ValueError("Local config is missing morhub_token; create a separate Mor-hub Contents read/write token on the phone")
+    _, _, source = scoped_storage_path(cfg, source_arg, True)
+    if source.is_symlink() or not source.is_file():
+        raise ValueError("Upload source must be a regular, non-symlink file")
+    size = source.stat().st_size
+    if size > MAX_GITHUB_UPLOAD:
+        raise ValueError("GitHub Contents API upload limit for this bridge is 10 MiB")
+    parts = remote_path.split("/")
+    if not remote_path or remote_path.startswith("/") or any(p in ("", ".", "..") for p in parts) or "\\" in remote_path or "\x00" in remote_path:
+        raise ValueError("Remote path must be a clean repository-relative path")
+    if branch is not None and (not branch or branch.startswith("-") or any(c in branch for c in ("..", "~", "^", ":", "?", "*", "[", "\\\\"))):
+        raise ValueError("Invalid branch name")
+    encoded_path = "/".join(quote(part, safe="") for part in parts)
+    endpoint = API + "/repos/" + UPLOAD_REPOSITORY + "/contents/" + encoded_path
+    if branch:
+        endpoint += "?ref=" + quote(branch, safe="")
+    try:
+        existing = request(endpoint, token)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+    else:
+        if existing.get("type") == "file":
+            raise FileExistsError("Remote file already exists; refusing overwrite")
+        raise ValueError("Remote path exists or is not a new file; refusing upload")
+    raw = source.read_bytes()
+    if len(raw) != size:
+        raise RuntimeError("Source size changed while reading; upload cancelled")
+    payload = {
+        "message": "Upload " + remote_path + " via Termux Bridge",
+        "content": base64.b64encode(raw).decode("ascii")
+    }
+    if branch:
+        payload["branch"] = branch
+    result = request(endpoint, token, "PUT", payload)
+    content = result.get("content") or {}
+    commit = result.get("commit") or {}
+    if content.get("path") != remote_path or not content.get("sha") or not commit.get("sha"):
+        raise RuntimeError("GitHub response did not confirm the expected file and commit")
+    return (f"uploaded: {UPLOAD_REPOSITORY}/{remote_path}\nbytes: {size}\n"
+            f"sha256: {hashlib.sha256(raw).hexdigest()}\n"
+            f"commit: {commit['sha']}\nverified: GitHub confirmed file creation")
+
 def execute(command, root, cfg):
     try:
         args = shlex.split(command)
@@ -234,6 +285,7 @@ storage-read shared:/text-file
 storage-hash shared:/file
 storage-copy shared:/source shared:/destination
 storage-move shared:/source shared:/destination
+github-upload shared:/source remote/path [branch]  (creates a new file in Mor-hub; refuses overwrite)
 mercury-version
 mercury-scan relative-archive.dat
 mercury-extract-name relative-archive.dat exact-basename.lbt
@@ -290,6 +342,8 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         return storage_copy_or_move(cfg, rest[0], rest[1], False)
     if op == "storage-move" and len(rest) == 2:
         return storage_copy_or_move(cfg, rest[0], rest[1], True)
+    if op == "github-upload" and len(rest) in (2, 3):
+        return github_upload(cfg, rest[0], rest[1], rest[2] if len(rest) == 3 else None)
 
     if op == "bridge-self-update" and not rest:
         # Fixed-source self-update only: no caller-supplied URL, path, branch or code.
@@ -350,7 +404,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
         return (f"Termux Bridge v2.8\\nscript: {script.name}\\n"
                 f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: lbt-inspect,lbt-search,lbt-context,lbt-extract-range,mercury-extract-path,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luac-callback-guard-build,luac-callback-guard-embed,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
+                "features: shared-storage-list,shared-storage-copy,shared-storage-move,github-upload,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luac-callback-guard-build,luac-callback-guard-embed,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
@@ -1978,5 +2032,5 @@ def main():
             print("Polling error:", type(exc).__name__, str(exc), flush=True)
         time.sleep(POLL_SECONDS)
 
-if (name := "__main__") == "__main__":
+if __name__ == "__main__":
     main()
