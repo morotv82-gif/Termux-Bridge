@@ -30,3 +30,51 @@ Create an issue titled [TERMUX] list project files. Its body must contain a fenc
 ls -lah .
 
 The worker posts the result publicly and closes the issue.
+
+
+## v2.8 — scoped Android shared storage
+
+The v2 worker keeps the original configured project root for existing project-specific commands, and adds a separate, explicit storage namespace:
+
+- `shared:/` maps to Termux's `~/storage/shared` link (normally Android shared/internal storage).
+- This namespace is available only when Android has granted Termux storage access and the link exists.
+- Optional removable/storage locations can be added locally by the user in `~/.termux-bridge-github.json` under `extra_storage_roots`, using named aliases and exact absolute directories. Do not add Termux private directories or locations you do not intend to expose.
+- Paths must use an alias, such as `shared:/Download`. Absolute paths, traversal segments, and symlinks are rejected.
+- The bridge never gains root access and cannot bypass Android scoped-storage or app-private-data protections. SAF-only document trees are not exposed by this filesystem interface.
+
+### New commands
+
+```text
+storage-roots
+storage-ls shared:/
+storage-ls shared:/Download
+storage-stat shared:/Download/example.nsp
+storage-read shared:/Download/notes.txt
+storage-hash shared:/Download/example.nsp
+storage-copy shared:/Download/example.nsp shared:/Witcher3/example.nsp
+storage-move shared:/Download/example.nsp shared:/Witcher3/example.nsp
+```
+
+Text reads are limited to 512 KiB. Directory listings are limited to 500 entries. Copy/move accepts regular files up to 20 GiB, refuses an existing destination, streams in bounded chunks, and verifies the destination SHA-256 before reporting success. A move removes the source only after successful destination verification. Symlinks are not followed.
+
+### One-time Android permission
+
+Run `termux-setup-storage` in Termux and accept Android's storage permission prompt. This is an interactive Android permission step and cannot safely be granted remotely by a GitHub issue. Restart the bridge after updating its script.
+
+The GitHub issue queue is public: do not use it to read or transfer private/sensitive documents. Use it only for files you are comfortable exposing through public issue comments.
+
+## v2.9 — guarded upload to Mor-hub
+
+The `github-upload` command creates a **new file only** in the fixed destination repository `morotv82-gif/Mor-hub`. It refuses to overwrite an existing path and accepts regular files up to 10 MiB. The source is read from the configured Termux shared-storage namespace; file bytes are sent directly from the phone to GitHub and are never placed in an issue comment.
+
+Example:
+
+```text
+github-upload shared:/Download/example.zip uploads/example.zip
+```
+
+### Required local credential
+
+Add a separate fine-grained GitHub token to `~/.termux-bridge-github.json` as `morhub_token`. Scope it to **Mor-hub only**, with **Contents: Read and write** and Metadata: Read-only. Keep the token on the phone; never put it in an issue, command, commit, or chat. The existing `token` remains limited to Termux-Bridge Issues and is not reused for file uploads.
+
+The command reports only the destination path, byte count, SHA-256, and GitHub commit SHA. Since Mor-hub is public, every uploaded file becomes publicly accessible. Do not upload private or sensitive files.
