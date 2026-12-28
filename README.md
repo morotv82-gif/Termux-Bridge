@@ -9,9 +9,9 @@ This repository is PUBLIC. Task bodies and result comments are visible to everyo
 - It posts the output as a comment, then closes the issue.
 
 ## Current safety scope
-Read-only inspection commands: pwd, ls, grep, cat, head, tail, wc, stat, sha256sum, du, file.
-The worker handles these commands in Python; it does not invoke a shell or subprocess. `find` is intentionally disabled.
-Options are restricted, file reads have size limits, and resolved paths must remain inside the configured project root (including symlink checks). Public issue bodies and result comments remain visible to everyone. This is a prototype, not an OS-level sandbox.
+The legacy termux_bridge.py worker supports only bounded read-only project commands: pwd, ls, grep, cat, head, tail, wc, stat, sha256sum, du, file. It does not invoke a shell or subprocess.
+The separate termux_bridge_v3.py worker adds the purpose-built apk-inspect operation described below. It still does not execute arbitrary shell commands.
+Public issue bodies and result comments remain visible to everyone. Never place credentials, private logs, APK bytes, or other private data in issues. This is a prototype, not an OS-level sandbox.
 
 ## Termux setup
 1. Install Python: pkg install python
@@ -83,3 +83,35 @@ The command reports only the destination path, byte count, SHA-256, and GitHub c
 ## v2.10 — recursive batched upload to Mor-hub
 
 Use `github-upload-tree shared:/local/folder WinlatorMali-bionic-mali-1.2` to upload a directory tree while preserving relative paths. The command uploads at most 15 new files or 100 MiB per run, skips files already present remotely, refuses overwrites, rejects symlinks and special files, and refuses individual files over 10 MiB. It saves progress locally with permissions restricted to the Termux user; rerun the exact command to continue the next batch. File contents go directly from the phone to GitHub and are never posted in public issue comments. The fixed destination remains `morotv82-gif/Mor-hub`.
+
+
+## v3 — bounded local APK inspection
+
+The v3 worker is a separate file and does not replace the legacy worker:
+
+- Download termux_bridge_v3.py to ~/storage/downloads/termux_bridge_v3.py.
+- Stop the old worker before starting v3; do not run both workers concurrently.
+- Keep the existing ~/.termux-bridge-github.json and token unchanged.
+- Start with: python ~/storage/downloads/termux_bridge_v3.py
+- On first startup, v3 bootstraps its own state file and skips already-open issues, so old queued tasks are not replayed.
+- Run bridge-info to verify the active worker version.
+- Run apk-inspect shared:/Download/GameHub_7.0.2_f582582720884a86f867fbf3a7ba5f77.apk to copy and inspect the APK.
+
+### APK inspection behavior
+
+- Only accepts regular .apk files under shared:/Download/; child symlinks and path traversal are rejected.
+- Copies the APK into the private Termux home directory at ~/GameHub_Analysis/GameHub_7.0.2.apk.
+- Refuses to overwrite an existing different copy. If an identical copy exists, it verifies and reuses it.
+- Verifies SHA-256 after copying. The source APK is never modified, moved, or deleted.
+- Uses Python's standard library to inspect ZIP integrity, manifest package/version/SDK fields (plain XML or Android binary XML), DEX entries, assets, signature entry names, and native .so files.
+- Native libraries are hashed in streaming chunks. ELF class, CPU machine, SONAME, NEEDED dependencies, and GNU Build ID are reported when available. ELF parsing is skipped for an individual library larger than 64 MiB.
+- The complete report is saved locally as ~/GameHub_Analysis/analysis_report.txt. Only bounded metadata and hashes are posted to the public issue comment; APK bytes are never uploaded.
+- Limits: APK <= 200 MiB, <= 5,000 ZIP entries, <= 600 MiB total uncompressed data, <= 250 MiB per ZIP entry, and <= 80 native libraries included in the comment.
+
+### Important limitations
+
+- Android storage permission must already be granted to Termux. If ~/storage/shared is unavailable, run termux-setup-storage locally and accept Android's permission prompt.
+- v3 does not install the APK, execute its code, bypass DRM/anti-tamper, decrypt protected content, or extract credentials.
+- APK signature entry names are inventoried; this is not a cryptographic signer verification.
+- The issue queue is public. The operation posts the APK filename, file size, SHA-256, package metadata, and native library metadata. Use it only for an APK whose metadata you are comfortable making public.
+- v3 uses a separate state file: ~/.termux-bridge-github-v3-state.json.
