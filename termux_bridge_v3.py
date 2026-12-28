@@ -253,7 +253,11 @@ def copy_apk_to_workspace(source):
     if source.stat().st_size <= 0 or source.stat().st_size > 200 * 1024 * 1024:
         raise ValueError("حجم APK خارج الحد المسموح (1 byte إلى 200 MiB)")
     work = pathlib.Path.home() / "GameHub_Analysis"
+    if work.is_symlink():
+        raise ValueError("مجلد التحليل رابط رمزي؛ تم رفضه")
     work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not work.is_dir():
+        raise ValueError("مسار التحليل ليس مجلداً عادياً")
     try:
         os.chmod(work, 0o700)
     except OSError:
@@ -515,10 +519,20 @@ def cmd_apk_inspect(args):
         for name in libs[:80]:
             info = archive.getinfo(name)
             digest = hashlib.sha256()
+            elf_buffer = bytearray()
+            elf_too_large = False
             with archive.open(info) as stream:
-                head = stream.read(256 * 1024 * 1024 + 1)
-            digest.update(head)
-            elf = parse_elf(head)
+                while True:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    if len(elf_buffer) + len(chunk) <= 64 * 1024 * 1024 and not elf_too_large:
+                        elf_buffer.extend(chunk)
+                    else:
+                        elf_too_large = True
+                        elf_buffer.clear()
+            elf = parse_elf(bytes(elf_buffer)) if not elf_too_large else {"format": "ELF inspection skipped: library exceeds 64 MiB"}
             abi = name.split("/")[1] if len(name.split("/")) > 2 else "unknown"
             report.append(
                 name + " | abi=" + abi + " | bytes=" + str(info.file_size) +
