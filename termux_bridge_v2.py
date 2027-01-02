@@ -443,6 +443,132 @@ def delete_approved_closed_issues(token):
         raise RuntimeError(f"#{number}: GraphQL returned success but issue still exists")
     return "Deleted and verified all approved issues:\n" + "\n".join(results)
 
+KEEP_ISSUE_NUMBER = 1256
+KEEP_ISSUE_TITLE = "[TERMUX] Update bridge to v2.11"
+CLEANUP_TRIGGER_TITLE = "[TERMUX] Repository issue cleanup batch"
+
+def list_all_repository_issues(token):
+    items = []
+    for page in range(1, 101):
+        batch = request(
+            API + "/repos/" + REPO + "/issues?state=all&per_page=100&page=" + str(page),
+            token
+        )
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+    raise RuntimeError("More than 10000 repository issues; refusing partial cleanup")
+
+def graphql_delete_issue_batch(token, batch):
+    fields = []
+    for index, issue in enumerate(batch):
+        node_id = issue.get("node_id")
+        if not node_id:
+            raise RuntimeError("Issue #" + str(issue.get("number")) + " has no GraphQL node ID")
+        fields.append(
+            "d" + str(index) + ": deleteIssue(input: { issueId: \"" + node_id + "\" }) "
+            "{ repository { id } }"
+        )
+    mutation = "mutation { " + " ".join(fields) + " }"
+    last_error = None
+    for attempt in range(5):
+        try:
+            response = request(API + "/graphql", token, "POST", {"query": mutation})
+            errors = response.get("errors") or []
+            data = response.get("data") or {}
+            missing = [
+                str(batch[index].get("number"))
+                for index in range(len(batch))
+                if not data.get("d" + str(index))
+            ]
+            if errors or missing:
+                raise RuntimeError(
+                    "GraphQL batch incomplete; issues=" + ",".join(missing)
+                    + "; errors=" + json.dumps(errors)[:1200]
+                )
+            return
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code not in (403, 429, 500, 502, 503, 504):
+                raise
+            retry_after = 0
+            try:
+                retry_after = int(exc.headers.get("Retry-After", "0"))
+            except Exception:
+                pass
+            time.sleep(max(retry_after, min(30, 2 ** attempt)))
+        except RuntimeError:
+            raise
+    raise RuntimeError("GraphQL retry limit reached: " + str(last_error))
+
+def delete_all_issues_except_1256(token, trigger_number):
+    if trigger_number <= 0 or trigger_number == KEEP_ISSUE_NUMBER:
+        raise ValueError("Invalid cleanup trigger issue number")
+    keep = request(API + "/repos/" + REPO + "/issues/" + str(KEEP_ISSUE_NUMBER), token)
+    if ("pull_request" in keep or keep.get("title") != KEEP_ISSUE_TITLE
+            or keep.get("user", {}).get("login", "").lower() != OWNER.lower()):
+        raise RuntimeError("Protected Issue #1256 identity check failed; nothing deleted")
+    trigger = request(API + "/repos/" + REPO + "/issues/" + str(trigger_number), token)
+    if ("pull_request" in trigger or trigger.get("title") != CLEANUP_TRIGGER_TITLE
+            or trigger.get("user", {}).get("login", "").lower() != OWNER.lower()
+            or trigger.get("state") != "open"):
+        raise RuntimeError("Cleanup trigger identity/state check failed; nothing deleted")
+
+    current = list_all_repository_issues(token)
+    if not any(x.get("number") == KEEP_ISSUE_NUMBER and "pull_request" not in x for x in current):
+        raise RuntimeError("Protected Issue #1256 missing from repository issue list")
+    if not any(x.get("number") == trigger_number and "pull_request" not in x for x in current):
+        raise RuntimeError("Cleanup trigger missing from repository issue list")
+
+    targets = []
+    foreign = []
+    for item in current:
+        if "pull_request" in item:
+            continue
+        number = int(item.get("number", 0))
+        if number in (KEEP_ISSUE_NUMBER, trigger_number):
+            continue
+        author = item.get("user", {}).get("login", "").lower()
+        if author != OWNER.lower():
+            foreign.append("#" + str(number) + " (" + author + ")")
+        else:
+            targets.append(item)
+    if foreign:
+        raise RuntimeError("Refusing to delete issues not authored by repository owner: " + ", ".join(foreign[:30]))
+
+    section_size = 20
+    sections = (len(targets) + section_size - 1) // section_size
+    deleted = 0
+    for start in range(0, len(targets), section_size):
+        section = targets[start:start + section_size]
+        graphql_delete_issue_batch(token, section)
+        deleted += len(section)
+        print(
+            "Issue cleanup section " + str(start // section_size + 1) + "/" + str(sections)
+            + ": deleted " + str(deleted) + "/" + str(len(targets)),
+            flush=True
+        )
+
+    remaining = [
+        x for x in list_all_repository_issues(token)
+        if "pull_request" not in x
+    ]
+    remaining_numbers = sorted(int(x.get("number", 0)) for x in remaining)
+    expected = sorted([KEEP_ISSUE_NUMBER, trigger_number])
+    if remaining_numbers != expected:
+        raise RuntimeError(
+            "Post-delete verification mismatch; remaining issue numbers="
+            + ",".join(map(str, remaining_numbers[:100]))
+        )
+    return (
+        "Repository issue cleanup sections completed and verified.\\n"
+        + "sections: " + str(sections) + " (maximum 20 issues per section)\\n"
+        + "deleted_issues: " + str(deleted) + "\\n"
+        + "preserved_issue: #1256 " + KEEP_ISSUE_TITLE + "\\n"
+        + "temporary_trigger: #" + str(trigger_number) + " (will be deleted after result is posted)\\n"
+        + "pull_requests: preserved; not treated as issues"
+    )
+
 def execute(command, root, cfg, token):
     try:
         args = shlex.split(command)
@@ -501,7 +627,7 @@ luadec-effects-probe  (runs the hash-pinned Effects.luac directly through privat
 luadec-iceelemental  (decompiles only the hash-pinned extracted IceElemental.lua.luac in memory; read-only)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
 luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
-github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues via GraphQL; verifies each deletion)
+github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues via GraphQL; verifies each deletion)\ngithub-delete-all-issues-except-1256 TRIGGER_NUMBER  (deletes repository issues in verified GraphQL batches of 20; preserves Issue #1256 and all PRs)
 bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
 No arbitrary shell, Python snippets, unrestricted network commands, or general-purpose deletes."""
     if op == "github-delete-approved-issues" and not rest:
@@ -2229,7 +2355,26 @@ def main():
                 processed.add(number)
                 state["processed"] = sorted(processed)[-1000:]
                 STATE.write_text(json.dumps(state))
-                print(f"Completed issue #{number}", flush=True)
+                if command.startswith("github-delete-all-issues-except-1256 "):
+                    node_id = issue.get("node_id")
+                    if not node_id:
+                        raise RuntimeError("Cleanup trigger has no GraphQL node ID")
+                    mutation = (
+                        "mutation { deleteIssue(input: { issueId: \"" + node_id + "\" }) "
+                        "{ repository { id } } }"
+                    )
+                    response = request(API + "/graphql", token, "POST", {"query": mutation})
+                    if response.get("errors") or not response.get("data", {}).get("deleteIssue"):
+                        raise RuntimeError("Cleanup trigger deletion failed: " + json.dumps(response.get("errors") or response))
+                    try:
+                        request(API + f"/repos/{REPO}/issues/{number}", token)
+                    except urllib.error.HTTPError as exc:
+                        if exc.code not in (404, 410):
+                            raise
+                    else:
+                        raise RuntimeError("Cleanup trigger still exists after deletion")
+                    print("Final cleanup trigger #" + str(number) + " deleted and verified.", flush=True)
+                print("Completed issue #" + str(number), flush=True)
         except KeyboardInterrupt:
             print("\nStopped.", flush=True)
             return
