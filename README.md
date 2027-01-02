@@ -115,3 +115,27 @@ The v3 worker is a separate file and does not replace the legacy worker:
 - APK signature entry names are inventoried; this is not a cryptographic signer verification.
 - The issue queue is public. The operation posts the APK filename, file size, SHA-256, package metadata, and native library metadata. Use it only for an APK whose metadata you are comfortable making public.
 - v3 uses a separate state file: ~/.termux-bridge-github-v3-state.json.
+
+
+## v3.1 — read-only Wi-Fi and Internet diagnostics
+
+Run:
+
+```text
+netdiag
+```
+
+The command performs a bounded diagnostic without shell execution or changing device/router settings:
+
+- Reads only fixed kernel network tables for the active default route, Wi-Fi signal (when Android exposes it), and interface RX/TX error/drop counters.
+- Times three DNS queries each to the router's default gateway DNS forwarder, Cloudflare DNS, and Google DNS.
+- Runs three TCP connection probes each to fixed Cloudflare and Google HTTPS endpoints.
+- Downloads at most 512 KiB from Cloudflare's public speed-test endpoint and reports measured throughput.
+- Reports status, timings and counters only. It does **not** report local/public IP addresses, gateway address, SSID, BSSID, or MAC address.
+- No arbitrary path argument, shell, subprocess, configuration changes, or router changes are supported.
+
+Important interpretation:
+- A failed router DNS probe alone does not prove router failure; some routers do not provide DNS forwarding.
+- DNS/TCP timing is not ICMP ping and does not establish packet-loss percentage.
+- One run is a snapshot. Repeat `netdiag` while the connection is healthy and again during a dropout to compare.
+- The report is posted to a public GitHub issue. It contains network performance measurements and interface counters, so review output before using this on any device other than your own.

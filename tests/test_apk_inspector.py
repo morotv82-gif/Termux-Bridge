@@ -1,5 +1,6 @@
 import pathlib
 import tempfile
+import socket
 import unittest
 from unittest.mock import patch
 
@@ -71,6 +72,26 @@ class ApkInspectorTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bridge.copy_apk_to_workspace(source)
                 self.assertEqual(destination.read_bytes(), b"different old file")
+
+
+class NetworkDiagnosticsTests(unittest.TestCase):
+    def test_parse_default_route(self):
+        gateway_hex = format(int.from_bytes(socket.inet_aton("192.168.1.1"), "little"), "08X")
+        route = "Iface Destination Gateway Flags RefCnt Use Metric Mask\nwlan0 00000000 " + gateway_hex + " 0003 0 0 0 00000000 0 0 0\n"
+        result = bridge.parse_default_route(route)
+        self.assertEqual(result["interface"], "wlan0")
+        self.assertEqual(result["gateway"], "192.168.1.1")
+
+    def test_parse_default_route_ignores_down_routes(self):
+        route = "Iface Destination Gateway Flags RefCnt Use Metric Mask\nwlan0 00000000 0101A8C0 0002 0 0 0 00000000 0 0 0\n"
+        self.assertIsNone(bridge.parse_default_route(route))
+
+    def test_netdiag_dispatch_rejects_arguments(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with patch.object(bridge, "cmd_netdiag", return_value="network report"):
+                self.assertEqual(bridge.run_command("netdiag", pathlib.Path(temp)), "exit_code: 0\nnetwork report")
+            with self.assertRaises(ValueError):
+                bridge.run_command("netdiag extra", pathlib.Path(temp))
 
 
 if __name__ == "__main__":
