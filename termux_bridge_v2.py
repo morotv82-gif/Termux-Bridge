@@ -417,16 +417,25 @@ def delete_approved_closed_issues(token):
             raise RuntimeError(f"#{number} is not closed; refusing deletion")
         if current.get("user", {}).get("login", "").lower() != OWNER.lower():
             raise RuntimeError(f"#{number} author mismatch; refusing deletion")
-        request(url, token, "DELETE")
+        node_id = current.get("node_id")
+        if not node_id:
+            raise RuntimeError(f"#{number} has no GraphQL node ID; refusing deletion")
+        mutation = (
+            "mutation { deleteIssue(input: { issueId: \\"" + node_id + "\\" }) "
+            "{ repository { id } } }"
+        )
+        response = request(API + "/graphql", token, "POST", {"query": mutation})
+        if response.get("errors") or not response.get("data", {}).get("deleteIssue"):
+            raise RuntimeError(f"#{number} GraphQL deletion failed: " + json.dumps(response.get("errors") or response))
         try:
             request(url, token)
         except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                results.append(f"#{number}: DELETED and verified (404)")
+            if exc.code in (404, 410):
+                results.append(f"#{number}: DELETED and verified (HTTP {exc.code})")
                 continue
             raise
-        raise RuntimeError(f"#{number}: DELETE returned but issue still exists")
-    return "Deleted and verified all approved issues:\\n" + "\\n".join(results)
+        raise RuntimeError(f"#{number}: GraphQL returned success but issue still exists")
+    return "Deleted and verified all approved issues:\n" + "\n".join(results)
 
 def execute(command, root, cfg, token):
     try:
@@ -486,9 +495,11 @@ luadec-effects-probe  (runs the hash-pinned Effects.luac directly through privat
 luadec-iceelemental  (decompiles only the hash-pinned extracted IceElemental.lua.luac in memory; read-only)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
 luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
-github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues; verifies each deletion by 404)\nbridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
+github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues via GraphQL; verifies each deletion)\nbridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
-    if op == "github-delete-approved-issues" and not rest:\n        return delete_approved_closed_issues(token)\n    if op == "storage-roots" and not rest:
+    if op == "github-delete-approved-issues" and not rest:
+        return delete_approved_closed_issues(token)
+    if op == "storage-roots" and not rest:
         roots = storage_roots(cfg)
         if not roots:
             return "No shared storage available. Grant Termux storage permission and run termux-setup-storage."
