@@ -19,6 +19,7 @@ import urllib.error
 from urllib.parse import quote
 from datetime import datetime, timezone
 
+BRIDGE_BUILD_ID = "v2.13-runtime-check-20270102a"
 REPO = "morotv82-gif/Termux-Bridge"
 OWNER = "morotv82-gif"
 API = "https://api.github.com"
@@ -719,9 +720,9 @@ No arbitrary shell, Python snippets, unrestricted network commands, or general-p
         import sys
         script = pathlib.Path(__file__).resolve()
         digest = hashlib.sha256(script.read_bytes()).hexdigest()
-        return (f"Termux Bridge v2.10\\nscript: {script.name}\\n"
-                f"sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
-                "features: shared-storage-list,shared-storage-copy,shared-storage-move,github-upload,github-upload-tree,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luac-callback-guard-build,luac-callback-guard-embed,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
+        return (f"Termux Bridge {BRIDGE_BUILD_ID}\\nscript: {script.name}\\n"
+                f"disk_sha256: {digest}\\npython: {sys.version.split()[0]}\\n"
+                "features: runtime-build-id,github-delete-all-issues-except-1256,shared-storage-list,shared-storage-copy,shared-storage-move,github-upload,github-upload-tree,pkg-install,git-clone,make,luac-effects-list,luac-callback-list,luac-callback-guard-build,luac-callback-guard-embed,luadec-patch-size-t,luadec-remove-source-backup,luadec-patch-loader-size-t,luadec-clean-rebuild,luadec-home-refresh,luadec-home-test,luadec-effects,luadec-effects-inspect,luadec-effects-probe,luadec-loader-audit,luadec-full-audit,bridge-self-update")
     if op == "pkg-install" and len(rest) >= 1:
         packages = [x.lower() for x in rest]
         if any(x not in ALLOWED_PACKAGES for x in packages):
