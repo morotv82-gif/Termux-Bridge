@@ -561,11 +561,11 @@ def delete_all_issues_except_1256(token, trigger_number):
             + ",".join(map(str, remaining_numbers[:100]))
         )
     return (
-        "Repository issue cleanup sections completed and verified.\\n"
-        + "sections: " + str(sections) + " (maximum 20 issues per section)\\n"
-        + "deleted_issues: " + str(deleted) + "\\n"
-        + "preserved_issue: #1256 " + KEEP_ISSUE_TITLE + "\\n"
-        + "temporary_trigger: #" + str(trigger_number) + " (will be deleted after result is posted)\\n"
+        "Repository issue cleanup sections completed and verified.\n"
+        + "sections: " + str(sections) + " (maximum 20 issues per section)\n"
+        + "deleted_issues: " + str(deleted) + "\n"
+        + "preserved_issue: #1256 " + KEEP_ISSUE_TITLE + "\n"
+        + "temporary_trigger: #" + str(trigger_number) + " (will be deleted after result is posted)\n"
         + "pull_requests: preserved; not treated as issues"
     )
 
@@ -627,11 +627,14 @@ luadec-effects-probe  (runs the hash-pinned Effects.luac directly through privat
 luadec-iceelemental  (decompiles only the hash-pinned extracted IceElemental.lua.luac in memory; read-only)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
 luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
-github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues via GraphQL; verifies each deletion)\ngithub-delete-all-issues-except-1256 TRIGGER_NUMBER  (deletes repository issues in verified GraphQL batches of 20; preserves Issue #1256 and all PRs)
+github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues via GraphQL; verifies each deletion)
+github-delete-all-issues-except-1256 TRIGGER_NUMBER  (deletes repository issues in verified GraphQL batches of 20; preserves Issue #1256 and all PRs)
 bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
 No arbitrary shell, Python snippets, unrestricted network commands, or general-purpose deletes."""
     if op == "github-delete-approved-issues" and not rest:
         return delete_approved_closed_issues(token)
+    if op == "github-delete-all-issues-except-1256" and len(rest) == 1 and rest[0].isdigit():
+        return delete_all_issues_except_1256(token, int(rest[0]))
     if op == "storage-roots" and not rest:
         roots = storage_roots(cfg)
         if not roots:
