@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Termux Bridge v2.10 — scoped storage and batched GitHub upload.
+Termux Bridge v2.11 — scoped storage, batched upload, and approved issue deletion.
 This is NOT an unrestricted shell. It accepts a small command grammar and
 runs only explicitly supported tools with argument lists (never shell=True).
 """
@@ -495,8 +495,9 @@ luadec-effects-probe  (runs the hash-pinned Effects.luac directly through privat
 luadec-iceelemental  (decompiles only the hash-pinned extracted IceElemental.lua.luac in memory; read-only)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
 luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
-github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues via GraphQL; verifies each deletion)\nbridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
-No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
+github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues via GraphQL; verifies each deletion)
+bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
+No arbitrary shell, Python snippets, unrestricted network commands, or general-purpose deletes."""
     if op == "github-delete-approved-issues" and not rest:
         return delete_approved_closed_issues(token)
     if op == "storage-roots" and not rest:
@@ -2172,7 +2173,7 @@ def main():
     os.chmod(CONFIG, 0o600)
     state = json.loads(STATE.read_text()) if STATE.exists() else {"processed": []}
     processed = set(state.get("processed", []))
-    print("Termux Bridge v2 ready. Restricted command runner; Ctrl+C to stop.", flush=True)
+    print("Termux Bridge v2.11 ready. Restricted command runner; Ctrl+C to stop.", flush=True)
     marker = "```command\n"
     while True:
         try:
@@ -2211,7 +2212,7 @@ def main():
                 else:
                     command = body.split(marker, 1)[1].split("```", 1)[0].strip()
                     try:
-                        result = "exit_code: 0\n" + execute(command, root, cfg)
+                        result = "exit_code: 0\n" + execute(command, root, cfg, token)
                     except subprocess.TimeoutExpired:
                         result = "ERROR: command timed out; no shell was invoked."
                     except Exception as exc:
