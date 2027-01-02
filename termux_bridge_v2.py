@@ -2358,7 +2358,8 @@ def main():
                 processed.add(number)
                 state["processed"] = sorted(processed)[-1000:]
                 STATE.write_text(json.dumps(state))
-                if (command.startswith("github-delete-all-issues-except-1256 ")\n                        and result.startswith("exit_code: 0\nRepository issue cleanup sections completed and verified.")):
+                if (command.startswith("github-delete-all-issues-except-1256 ")
+                        and result.startswith("exit_code: 0\nRepository issue cleanup sections completed and verified.")):
                     node_id = issue.get("node_id")
                     if not node_id:
                         raise RuntimeError("Cleanup trigger has no GraphQL node ID")
