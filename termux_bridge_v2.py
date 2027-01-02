@@ -461,46 +461,41 @@ def list_all_repository_issues(token):
     raise RuntimeError("More than 10000 repository issues; refusing partial cleanup")
 
 def graphql_delete_issue_batch(token, batch):
-    fields = []
-    for index, issue in enumerate(batch):
+    # One mutation per issue avoids GraphQL resource limits from aliased batches.
+    for issue in batch:
         node_id = issue.get("node_id")
-        if not node_id:
-            raise RuntimeError("Issue #" + str(issue.get("number")) + " has no GraphQL node ID")
-        fields.append(
-            "d" + str(index) + ": deleteIssue(input: { issueId: \"" + node_id + "\" }) "
-            "{ repository { id } }"
+        number = int(issue.get("number", 0))
+        if not node_id or number <= 0:
+            raise RuntimeError("Issue #" + str(number) + " has no valid GraphQL node ID")
+        mutation = (
+            "mutation { deleteIssue(input: { issueId: \"" + node_id + "\" }) "
+            "{ repository { id } } }"
         )
-    mutation = "mutation { " + " ".join(fields) + " }"
-    last_error = None
-    for attempt in range(5):
-        try:
-            response = request(API + "/graphql", token, "POST", {"query": mutation})
-            errors = response.get("errors") or []
-            data = response.get("data") or {}
-            missing = [
-                str(batch[index].get("number"))
-                for index in range(len(batch))
-                if not data.get("d" + str(index))
-            ]
-            if errors or missing:
-                raise RuntimeError(
-                    "GraphQL batch incomplete; issues=" + ",".join(missing)
-                    + "; errors=" + json.dumps(errors)[:1200]
-                )
-            return
-        except urllib.error.HTTPError as exc:
-            last_error = exc
-            if exc.code not in (403, 429, 500, 502, 503, 504):
-                raise
-            retry_after = 0
+        last_error = None
+        for attempt in range(6):
             try:
-                retry_after = int(exc.headers.get("Retry-After", "0"))
-            except Exception:
-                pass
-            time.sleep(max(retry_after, min(30, 2 ** attempt)))
-        except RuntimeError:
-            raise
-    raise RuntimeError("GraphQL retry limit reached: " + str(last_error))
+                response = request(API + "/graphql", token, "POST", {"query": mutation})
+                errors = response.get("errors") or []
+                data = response.get("data") or {}
+                if errors or not data.get("deleteIssue"):
+                    raise RuntimeError("Issue #" + str(number) + " delete mutation incomplete: " + json.dumps(errors or response)[:1200])
+                print("Deleted Issue #" + str(number) + " (GraphQL confirmed)", flush=True)
+                time.sleep(0.25)
+                break
+            except urllib.error.HTTPError as exc:
+                last_error = exc
+                if exc.code not in (403, 429, 500, 502, 503, 504):
+                    raise
+                retry_after = 0
+                try:
+                    retry_after = int(exc.headers.get("Retry-After", "0"))
+                except Exception:
+                    pass
+                time.sleep(max(retry_after, min(60, 2 ** attempt)))
+            except RuntimeError:
+                raise
+        else:
+            raise RuntimeError("Issue #" + str(number) + " GraphQL retry limit reached: " + str(last_error))
 
 def delete_all_issues_except_1256(token, trigger_number):
     if trigger_number <= 0 or trigger_number == KEEP_ISSUE_NUMBER:
@@ -537,7 +532,7 @@ def delete_all_issues_except_1256(token, trigger_number):
     if foreign:
         raise RuntimeError("Refusing to delete issues not authored by repository owner: " + ", ".join(foreign[:30]))
 
-    section_size = 5
+    section_size = 1
     sections = (len(targets) + section_size - 1) // section_size
     deleted = 0
     for start in range(0, len(targets), section_size):
@@ -563,7 +558,7 @@ def delete_all_issues_except_1256(token, trigger_number):
         )
     return (
         "Repository issue cleanup sections completed and verified.\n"
-        + "sections: " + str(sections) + " (maximum 20 issues per section)\n"
+        + "sections: " + str(sections) + " (one issue per GraphQL request)\n"
         + "deleted_issues: " + str(deleted) + "\n"
         + "preserved_issue: #1256 " + KEEP_ISSUE_TITLE + "\n"
         + "temporary_trigger: #" + str(trigger_number) + " (will be deleted after result is posted)\n"
