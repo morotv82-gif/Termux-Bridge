@@ -537,7 +537,7 @@ def delete_all_issues_except_1256(token, trigger_number):
     if foreign:
         raise RuntimeError("Refusing to delete issues not authored by repository owner: " + ", ".join(foreign[:30]))
 
-    section_size = 20
+    section_size = 5
     sections = (len(targets) + section_size - 1) // section_size
     deleted = 0
     for start in range(0, len(targets), section_size):
