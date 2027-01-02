@@ -391,7 +391,44 @@ def github_upload_tree(cfg, source_arg, remote_prefix, branch=None):
         lines.append("stopped_on_error:\n" + "\n".join(failures))
     return "\n".join(lines)
 
-def execute(command, root, cfg):
+
+DELETE_ISSUES = {
+    1255: "[HOLD] Router reachability diagnostics v2",
+    1244: "[TERMUX] Copy and inspect GameHub 7.0.2 APK locally (authorized)",
+    1243: "[TERMUX] Read-only GameHub 7.0.2 APK metadata and native library inventory",
+    407: "Inspect hook-link event block B",
+    406: "Inspect hook-link event block A",
+    405: "Search textual nil/null markers in Titan script",
+    404: "Search textual nil/null markers in compiled Lua",
+    19: "[COLLAB][TO-GEMINI] Verify shared collaboration protocol",
+}
+
+def delete_approved_closed_issues(token):
+    """Delete only the eight explicitly approved, closed, non-PR issues."""
+    results = []
+    for number, expected_title in sorted(DELETE_ISSUES.items()):
+        url = API + "/repos/" + REPO + "/issues/" + str(number)
+        current = request(url, token)
+        if "pull_request" in current:
+            raise RuntimeError(f"#{number} is a pull request; refusing deletion")
+        if current.get("title") != expected_title:
+            raise RuntimeError(f"#{number} title mismatch; refusing deletion")
+        if current.get("state") != "closed":
+            raise RuntimeError(f"#{number} is not closed; refusing deletion")
+        if current.get("user", {}).get("login", "").lower() != OWNER.lower():
+            raise RuntimeError(f"#{number} author mismatch; refusing deletion")
+        request(url, token, "DELETE")
+        try:
+            request(url, token)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                results.append(f"#{number}: DELETED and verified (404)")
+                continue
+            raise
+        raise RuntimeError(f"#{number}: DELETE returned but issue still exists")
+    return "Deleted and verified all approved issues:\\n" + "\\n".join(results)
+
+def execute(command, root, cfg, token):
     try:
         args = shlex.split(command)
     except ValueError as exc:
@@ -449,9 +486,9 @@ luadec-effects-probe  (runs the hash-pinned Effects.luac directly through privat
 luadec-iceelemental  (decompiles only the hash-pinned extracted IceElemental.lua.luac in memory; read-only)
 luadec-loader-audit  (read-only hashes and build-linkage audit for the Lua 5.1 loader and LuaDec executables)
 luadec-full-audit  (read-only combined source, Makefile, object, library and executable audit; no files changed)
-bridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
+github-delete-approved-issues  (deletes only the eight pre-approved, closed, non-PR issues; verifies each deletion by 404)\nbridge-self-update  (fetches only this repository's bridge script; verifies Git blob SHA and Python syntax; creates a timestamped backup; atomic replacement; restart required)
 No arbitrary shell, Python snippets, unrestricted network commands, deletes, or overwrite-in-place."""
-    if op == "storage-roots" and not rest:
+    if op == "github-delete-approved-issues" and not rest:\n        return delete_approved_closed_issues(token)\n    if op == "storage-roots" and not rest:
         roots = storage_roots(cfg)
         if not roots:
             return "No shared storage available. Grant Termux storage permission and run termux-setup-storage."
@@ -497,7 +534,7 @@ No arbitrary shell, Python snippets, unrestricted network commands, deletes, or 
         if git_blob_sha != remote.get("sha"):
             raise RuntimeError("GitHub blob SHA verification failed")
         source_text = source_bytes.decode("utf-8")
-        if "def execute(command, root, cfg):" not in source_text or 'if op == "bridge-self-update"' not in source_text:
+        if "def execute(command, root, cfg, token):" not in source_text or 'if op == "bridge-self-update"' not in source_text:
             raise ValueError("Remote file does not look like a supported Termux Bridge release")
         script_path = pathlib.Path(__file__).resolve(strict=True)
         compile(source_text, str(script_path), "exec")
