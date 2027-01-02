@@ -8,6 +8,7 @@ import shlex
 import socket
 import ssl
 import shutil
+import subprocess
 import struct
 import zipfile
 import xml.etree.ElementTree as ET
@@ -590,6 +591,57 @@ def parse_default_route(text):
     return None
 
 
+
+def _route_from_ip_command():
+    """Use only a fixed, read-only iproute2 query; never invoke a shell."""
+    executable = shutil.which("ip")
+    if not executable:
+        for candidate in ("/system/bin/ip", "/system/xbin/ip"):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                executable = candidate
+                break
+    if not executable:
+        return None
+    try:
+        completed = subprocess.run(
+            [executable, "-4", "route", "show", "default"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+            check=False,
+            shell=False,
+        )
+        if completed.returncode != 0:
+            return None
+        for line in completed.stdout.splitlines()[:4]:
+            fields = line.split()
+            gateway = None
+            interface = None
+            if "via" in fields:
+                idx = fields.index("via")
+                if idx + 1 < len(fields):
+                    gateway = fields[idx + 1]
+            if "dev" in fields:
+                idx = fields.index("dev")
+                if idx + 1 < len(fields):
+                    interface = fields[idx + 1]
+            if gateway and interface:
+                socket.inet_aton(gateway)
+                return {"gateway": gateway, "interface": interface}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _router_tcp_ports(gateway):
+    """Probe only common router-management ports; never send credentials or modify settings."""
+    results = {}
+    for port in (80, 443, 8080, 8443):
+        results[str(port)] = _tcp_probe(gateway, port=port, timeout=1.2)
+    return results
+
 def _dns_probe(server, timeout=2.0):
     """Send one bounded DNS A query and return only status and elapsed time."""
     transaction_id = int(time.monotonic_ns() & 0xffff)
@@ -673,7 +725,12 @@ def cmd_netdiag():
     """Bounded, read-only Wi-Fi/Internet diagnostics; no identifiers are reported."""
     route_text = _read_proc_text("/proc/net/route", 16384)
     route = parse_default_route(route_text)
-    lines = ["Termux Bridge network diagnostics v1", "privacy: local IP, gateway IP, SSID, BSSID and MAC are not reported"]
+    route_source = "proc_net_route" if route else "unavailable"
+    if not route:
+        route = _route_from_ip_command()
+        if route:
+            route_source = "ip_route_fixed_query"
+    lines = ["Termux Bridge network diagnostics v2", "privacy: local IP, gateway IP, SSID, BSSID, MAC and interface name are not reported", "route_source: " + route_source]
     if route:
         iface = route["interface"]
         lines.extend(["default_route: present", "interface_type: " + ("wifi" if iface.startswith(("wlan", "wifi")) else "other")])
@@ -683,10 +740,13 @@ def cmd_netdiag():
         lines.append("interface_counters: " + json.dumps(counters, ensure_ascii=True, sort_keys=True))
         gateway_dns = _dns_probe(route["gateway"])
         lines.append("router_dns_probe: " + json.dumps(gateway_dns, ensure_ascii=True, sort_keys=True))
+        router_ports = _router_tcp_ports(route["gateway"])
+        lines.append("router_tcp_ports: " + json.dumps(router_ports, ensure_ascii=True, sort_keys=True))
     else:
         lines.extend(["default_route: unavailable", "wifi_signal: " + json.dumps(_wifi_signal(), sort_keys=True)])
         gateway_dns = {"status": "skipped_no_default_route"}
         lines.append("router_dns_probe: " + json.dumps(gateway_dns, sort_keys=True))
+        lines.append("router_tcp_ports: {\"status\": \"skipped_no_default_route\"}")
 
     for label, server in (("cloudflare_dns", "1.1.1.1"), ("google_dns", "8.8.8.8")):
         samples = [_dns_probe(server) for _ in range(3)]
@@ -722,12 +782,12 @@ def cmd_netdiag():
     except Exception as exc:
         download = {"status": "failed", "error_type": type(exc).__name__}
     lines.append("https_download_test_512KiB: " + json.dumps(download, ensure_ascii=True, sort_keys=True))
-    lines.append("limitations: TCP/DNS probes are not ICMP ping; run netdiag again during a dropout for comparison")
+    lines.append("limitations: router TCP checks only test ports 80/443/8080/8443 without login; TCP/DNS probes are not ICMP ping; run netdiag during a dropout for comparison")
     return "\n".join(lines)
 
 
 def cmd_bridge_info():
-    return "Termux Bridge v3\\ncommands: existing read-only project commands, bridge-info, apk-inspect, netdiag\\napk-inspect: copies one APK from shared:/Download into private ~/GameHub_Analysis, verifies SHA-256, then inspects ZIP/manifest/DEX/native ELF metadata. No shell execution; no APK upload."
+    return "Termux Bridge v3.2\\ncommands: existing read-only project commands, bridge-info, apk-inspect, netdiag\\nnetdiag: bounded router route/port probes; fixed ip route query only, no shell\\napk-inspect: copies one APK from shared:/Download into private ~/GameHub_Analysis, verifies SHA-256, then inspects ZIP/manifest/DEX/native ELF metadata. No shell execution; no APK upload."
 
 def run_command(command, root):
     if any(ch in command for ch in (";", "&", "|", ">", "<", "$", "\n", "\r", "\x00")):
