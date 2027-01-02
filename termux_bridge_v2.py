@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Termux Bridge v2.11 — scoped storage, batched upload, and approved issue deletion.
+Termux Bridge v2.12 — scoped storage, batched upload, and verified repository issue cleanup.
 This is NOT an unrestricted shell. It accepts a small command grammar and
 runs only explicitly supported tools with argument lists (never shell=True).
 """
@@ -2308,7 +2308,7 @@ def main():
     os.chmod(CONFIG, 0o600)
     state = json.loads(STATE.read_text()) if STATE.exists() else {"processed": []}
     processed = set(state.get("processed", []))
-    print("Termux Bridge v2.11 ready. Restricted command runner; Ctrl+C to stop.", flush=True)
+    print("Termux Bridge v2.12 ready. Restricted command runner; Ctrl+C to stop.", flush=True)
     marker = "```command\n"
     while True:
         try:
