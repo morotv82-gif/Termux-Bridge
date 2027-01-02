@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Termux Bridge v2.12 — scoped storage, batched upload, and verified repository issue cleanup.
+Termux Bridge v2.13 — scoped storage, batched upload, and verified repository issue cleanup.
 This is NOT an unrestricted shell. It accepts a small command grammar and
 runs only explicitly supported tools with argument lists (never shell=True).
 """
@@ -2308,7 +2308,7 @@ def main():
     os.chmod(CONFIG, 0o600)
     state = json.loads(STATE.read_text()) if STATE.exists() else {"processed": []}
     processed = set(state.get("processed", []))
-    print("Termux Bridge v2.12 ready. Restricted command runner; Ctrl+C to stop.", flush=True)
+    print("Termux Bridge v2.13 ready. Restricted command runner; Ctrl+C to stop.", flush=True)
     marker = "```command\n"
     while True:
         try:
@@ -2358,7 +2358,7 @@ def main():
                 processed.add(number)
                 state["processed"] = sorted(processed)[-1000:]
                 STATE.write_text(json.dumps(state))
-                if command.startswith("github-delete-all-issues-except-1256 "):
+                if (command.startswith("github-delete-all-issues-except-1256 ")\n                        and result.startswith("exit_code: 0\\nRepository issue cleanup sections completed and verified.")):
                     node_id = issue.get("node_id")
                     if not node_id:
                         raise RuntimeError("Cleanup trigger has no GraphQL node ID")
