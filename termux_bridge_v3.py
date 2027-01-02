@@ -5,6 +5,8 @@ import json
 import os
 import pathlib
 import shlex
+import socket
+import ssl
 import shutil
 import struct
 import zipfile
@@ -19,7 +21,7 @@ OWNER = "morotv82-gif"
 API = "https://api.github.com"
 CONFIG = pathlib.Path.home() / ".termux-bridge-github.json"
 STATE = pathlib.Path.home() / ".termux-bridge-github-v3-state.json"
-ALLOWED = {"pwd", "ls", "grep", "cat", "head", "tail", "wc", "stat", "sha256sum", "du", "file", "apk-inspect", "bridge-info"}
+ALLOWED = {"pwd", "ls", "grep", "cat", "head", "tail", "wc", "stat", "sha256sum", "du", "file", "apk-inspect", "bridge-info", "netdiag"}
 MAX_OUTPUT = 10000
 MAX_TEXT_FILE = 2 * 1024 * 1024
 MAX_GREP_FILE = 8 * 1024 * 1024
@@ -555,8 +557,177 @@ def cmd_apk_inspect(args):
         pass
     return text_report[:MAX_OUTPUT] + ("\n(report truncated in public comment; full report saved locally)" if len(text_report) > MAX_OUTPUT else "\n(full report saved locally)")
 
+
+def _read_proc_text(path, limit=65536):
+    """Read only fixed, non-secret kernel network counters; never accept a user path."""
+    try:
+        with open(path, "r", encoding="ascii", errors="replace") as handle:
+            data = handle.read(limit + 1)
+        if len(data) > limit:
+            return None
+        return data
+    except (OSError, UnicodeError):
+        return None
+
+
+def parse_default_route(text):
+    if not text:
+        return None
+    lines = text.splitlines()
+    for line in lines[1:]:
+        fields = line.split()
+        if len(fields) < 8:
+            continue
+        iface, destination, gateway, flags = fields[:4]
+        try:
+            is_default = int(destination, 16) == 0
+            is_up = bool(int(flags, 16) & 1)
+            gateway_ip = socket.inet_ntoa(struct.pack("<I", int(gateway, 16)))
+        except (ValueError, OSError, struct.error):
+            continue
+        if is_default and is_up:
+            return {"interface": iface, "gateway": gateway_ip}
+    return None
+
+
+def _dns_probe(server, timeout=2.0):
+    """Send one bounded DNS A query and return only status and elapsed time."""
+    transaction_id = int(time.monotonic_ns() & 0xffff)
+    name = b"\x07example\x03com\x00"
+    packet = struct.pack("!HHHHHH", transaction_id, 0x0100, 1, 0, 0, 0)
+    packet += name + struct.pack("!HH", 1, 1)
+    started = time.monotonic()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.sendto(packet, (server, 53))
+            response, _ = sock.recvfrom(512)
+        elapsed = (time.monotonic() - started) * 1000
+        if len(response) < 12:
+            return {"status": "invalid_response", "ms": round(elapsed, 1)}
+        rid, flags = struct.unpack_from("!HH", response)
+        if rid != transaction_id:
+            return {"status": "mismatched_response", "ms": round(elapsed, 1)}
+        rcode = flags & 0x000f
+        return {"status": "ok" if rcode == 0 else "dns_rcode_" + str(rcode), "ms": round(elapsed, 1)}
+    except (OSError, TimeoutError):
+        return {"status": "timeout_or_unreachable", "ms": None}
+
+
+def _tcp_probe(host, port=443, timeout=3.0):
+    started = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return {"status": "connected", "ms": round((time.monotonic() - started) * 1000, 1)}
+    except OSError:
+        return {"status": "failed_or_timeout", "ms": None}
+
+
+def _wifi_signal():
+    text = _read_proc_text("/proc/net/wireless", 8192)
+    if not text:
+        return {"status": "unavailable"}
+    for line in text.splitlines()[2:]:
+        fields = line.split()
+        if len(fields) >= 4:
+            try:
+                quality = float(fields[2].rstrip("."))
+                level = float(fields[3].rstrip("."))
+                return {"status": "available", "link_quality": quality, "level_dbm": level}
+            except ValueError:
+                continue
+    return {"status": "no_wireless_interface_reported"}
+
+
+def _interface_counters(interface):
+    text = _read_proc_text("/proc/net/dev", 16384)
+    if not text:
+        return {"status": "unavailable"}
+    for line in text.splitlines()[2:]:
+        if ":" not in line:
+            continue
+        name, values = line.split(":", 1)
+        if name.strip() != interface:
+            continue
+        fields = values.split()
+        if len(fields) < 16:
+            break
+        try:
+            return {
+                "status": "available",
+                "rx_bytes": int(fields[0]),
+                "rx_packets": int(fields[1]),
+                "rx_errors": int(fields[2]),
+                "rx_dropped": int(fields[3]),
+                "tx_bytes": int(fields[8]),
+                "tx_packets": int(fields[9]),
+                "tx_errors": int(fields[10]),
+                "tx_dropped": int(fields[11]),
+            }
+        except ValueError:
+            break
+    return {"status": "interface_not_found"}
+
+
+def cmd_netdiag():
+    """Bounded, read-only Wi-Fi/Internet diagnostics; no identifiers are reported."""
+    route_text = _read_proc_text("/proc/net/route", 16384)
+    route = parse_default_route(route_text)
+    lines = ["Termux Bridge network diagnostics v1", "privacy: local IP, gateway IP, SSID, BSSID and MAC are not reported"]
+    if route:
+        iface = route["interface"]
+        lines.extend(["default_route: present", "interface_type: " + ("wifi" if iface.startswith(("wlan", "wifi")) else "other")])
+        wifi = _wifi_signal()
+        lines.append("wifi_signal: " + json.dumps(wifi, ensure_ascii=True, sort_keys=True))
+        counters = _interface_counters(iface)
+        lines.append("interface_counters: " + json.dumps(counters, ensure_ascii=True, sort_keys=True))
+        gateway_dns = _dns_probe(route["gateway"])
+        lines.append("router_dns_probe: " + json.dumps(gateway_dns, ensure_ascii=True, sort_keys=True))
+    else:
+        lines.extend(["default_route: unavailable", "wifi_signal: " + json.dumps(_wifi_signal(), sort_keys=True)])
+        gateway_dns = {"status": "skipped_no_default_route"}
+        lines.append("router_dns_probe: " + json.dumps(gateway_dns, sort_keys=True))
+
+    for label, server in (("cloudflare_dns", "1.1.1.1"), ("google_dns", "8.8.8.8")):
+        samples = [_dns_probe(server) for _ in range(3)]
+        lines.append(label + ": " + json.dumps(samples, ensure_ascii=True, sort_keys=True))
+
+    for label, host in (("cloudflare_tcp", "1.1.1.1"), ("google_tcp", "8.8.8.8")):
+        samples = [_tcp_probe(host) for _ in range(3)]
+        lines.append(label + ": " + json.dumps(samples, ensure_ascii=True, sort_keys=True))
+
+    started = time.monotonic()
+    download = {"status": "not_started"}
+    try:
+        request_obj = urllib.request.Request(
+            "https://speed.cloudflare.com/__down?bytes=524288",
+            headers={"User-Agent": "Termux-Bridge-NetDiag/1.0", "Accept": "*/*"},
+            method="GET",
+        )
+        context = ssl.create_default_context()
+        with urllib.request.urlopen(request_obj, timeout=15, context=context) as response:
+            received = 0
+            while received < 524288:
+                chunk = response.read(min(65536, 524288 - received))
+                if not chunk:
+                    break
+                received += len(chunk)
+        elapsed = max(time.monotonic() - started, 0.001)
+        download = {
+            "status": "ok" if received else "empty_response",
+            "bytes": received,
+            "seconds": round(elapsed, 2),
+            "mbps": round((received * 8 / elapsed) / 1_000_000, 2) if received else None,
+        }
+    except Exception as exc:
+        download = {"status": "failed", "error_type": type(exc).__name__}
+    lines.append("https_download_test_512KiB: " + json.dumps(download, ensure_ascii=True, sort_keys=True))
+    lines.append("limitations: TCP/DNS probes are not ICMP ping; run netdiag again during a dropout for comparison")
+    return "\n".join(lines)
+
+
 def cmd_bridge_info():
-    return "Termux Bridge v3\\ncommands: existing read-only project commands, bridge-info, apk-inspect\\napk-inspect: copies one APK from shared:/Download into private ~/GameHub_Analysis, verifies SHA-256, then inspects ZIP/manifest/DEX/native ELF metadata. No shell execution; no APK upload."
+    return "Termux Bridge v3\\ncommands: existing read-only project commands, bridge-info, apk-inspect, netdiag\\napk-inspect: copies one APK from shared:/Download into private ~/GameHub_Analysis, verifies SHA-256, then inspects ZIP/manifest/DEX/native ELF metadata. No shell execution; no APK upload."
 
 def run_command(command, root):
     if any(ch in command for ch in (";", "&", "|", ">", "<", "$", "\n", "\r", "\x00")):
@@ -570,7 +741,11 @@ def run_command(command, root):
     exe, rest = args[0], args[1:]
     if exe not in ALLOWED:
         raise ValueError("الأمر غير مسموح. المسموح: " + ", ".join(sorted(ALLOWED)))
-    if exe == "apk-inspect":
+    if exe == "netdiag":
+        if rest:
+            raise ValueError("netdiag ما يقبل معاملات")
+        output = cmd_netdiag()
+    elif exe == "apk-inspect":
         output = cmd_apk_inspect(rest)
     elif exe == "bridge-info":
         if rest:
