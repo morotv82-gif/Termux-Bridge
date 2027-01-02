@@ -421,7 +421,7 @@ def delete_approved_closed_issues(token):
         if not node_id:
             raise RuntimeError(f"#{number} has no GraphQL node ID; refusing deletion")
         mutation = (
-            "mutation { deleteIssue(input: { issueId: \\"" + node_id + "\\" }) "
+            "mutation { deleteIssue(input: { issueId: \"" + node_id + "\" }) "
             "{ repository { id } } }"
         )
         response = request(API + "/graphql", token, "POST", {"query": mutation})
