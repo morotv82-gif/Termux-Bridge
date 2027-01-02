@@ -408,7 +408,13 @@ def delete_approved_closed_issues(token):
     results = []
     for number, expected_title in sorted(DELETE_ISSUES.items()):
         url = API + "/repos/" + REPO + "/issues/" + str(number)
-        current = request(url, token)
+        try:
+            current = request(url, token)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 410):
+                results.append(f"#{number}: already deleted and verified (HTTP {exc.code})")
+                continue
+            raise
         if "pull_request" in current:
             raise RuntimeError(f"#{number} is a pull request; refusing deletion")
         if current.get("title") != expected_title:
